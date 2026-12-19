@@ -32,6 +32,10 @@ public sealed class TensorView
     public IntPtr WScale;                        // [Rows] f32: maxAbs / 127
     public IntPtr WInvScale;                     // [Rows] f32: 127 / maxAbs
 
+    // ---- optional lossless interleaved INT8 repack for Qwen4 hcUp [H, 4, 256] ----
+    public IntPtr HcUpI8Q;                       // uint4[H, 2, 32]
+    public IntPtr HcUpI8SC;                      // __half2[H, 32]
+
     public TensorView SubRows(string subName, int startRow, int numRows)
     {
         if (PlaneMode != 0 || ExpertCount != 1)

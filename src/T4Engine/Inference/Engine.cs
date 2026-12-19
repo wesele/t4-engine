@@ -168,6 +168,7 @@ public sealed class Tp2Peer
     public IntPtr[] EvRead0;
     public IntPtr[] EvRead1;
     public Barrier SyncBarrier;
+    public bool UseP2p;
     public uint Epoch;
     public long PfStep;
 }

@@ -105,7 +105,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     IntPtr _mtpDraftGraph0, _mtpDraftGraphN;
     readonly IntPtr[] _mtpFusedDraftGraphs = new IntPtr[5]; // [m-2] for fused catchup+draft0 (m=2..6)
     readonly IntPtr[] _mtpCatchupGraphs = new IntPtr[5]; // [m-1] for m=1..5
-    readonly IntPtr _xqSeq, _xmeta;
+    readonly IntPtr _xqSeq, _xmeta, _hcLoXq, _hcLoXm;
     readonly IntPtr _pleEmb, _pleKey, _pleVal, _pleGated, _pleNormConv;
     readonly IntPtr _qkvz, _qkv, _z, _convOut, _ba, _gated;
     readonly IntPtr _qf, _q, _qGate, _k, _v, _attnOut, _fdPartial;
@@ -328,7 +328,11 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
                 _idxPoolDevPages[l] = Alloc((long)_idxPoolMaxPages * 8);
             }
             _lt[l] = t;
+            MaybeRepackHcUpI8(t.HcAttnUp);
+            MaybeRepackHcUpI8(t.HcFfnUp);
         }
+
+        MaybeRepackHcUpI8(_outHcUp);
 
         if (_hasMtp)
         {
@@ -341,6 +345,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
                 HcHeadDown = ws.Get($"blk.{_trunkLayers}.nextn.hc_head_down.weight"),
                 HcHeadUp = ws.Get($"blk.{_trunkLayers}.nextn.hc_head_up.weight"),
             };
+            MaybeRepackHcUpI8(_mtp.HcHeadUp);
         }
 
         int pleHist = cfg.PleLayer >= 0 ? (cfg.PleConvKernel - 1) * cfg.PleNgram : 0;
@@ -410,6 +415,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         // Enough for max(m=6, cols=8192) and max(slots=48, cols=512)
         _xqSeq = Alloc(48L * (8192 / 32) * 4 * 8);
         _xmeta = Alloc(48L * (8192 / 32) * 8);
+        _hcLoXq = Alloc((long)maxM * Math.Max(1, hcLr / 32) * 4 * 8);
+        _hcLoXm = Alloc((long)maxM * Math.Max(1, hcLr / 32) * 8);
 
         int pleDim = Math.Max(1, cfg.PleHeads * cfg.PleHeadDim);
         _pleEmb = Alloc((long)maxM * pleDim * 4);
@@ -520,6 +527,20 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         IntPtr p = Cuda.Alloc(Math.Max(bytes, 4));
         _ownedAllocs.Add(p);
         return p;
+    }
+
+    static readonly bool _hcUpI8 = Environment.GetEnvironmentVariable("T4_HC_UP_I8") != "0";
+    static readonly bool _hcFuseDown = Environment.GetEnvironmentVariable("T4_HC_FUSE_DOWN") != "0";
+    static readonly bool _draftFuseArgmax = Environment.GetEnvironmentVariable("T4_DRAFT_FUSE_ARGMAX") != "0";
+
+    void MaybeRepackHcUpI8(TensorView tv)
+    {
+        if (!_hcUpI8 || Cfg.HcCount != 4 || tv.Type != GgmlType.Q6_K || tv.PlaneMode != 5 || tv.Cols != 256 || tv.Rows != 4 * Cfg.Hidden)
+            return;
+        int H = Cfg.Hidden;
+        tv.HcUpI8Q = Alloc((long)H * 64 * 16);
+        tv.HcUpI8SC = Alloc((long)H * 32 * 4);
+        K.Q4RepackHcUpQ6KToI8(tv, tv.HcUpI8Q, tv.HcUpI8SC, H);
     }
 
     IntPtr PfAlloc(long bytes)
@@ -920,12 +941,9 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
                 });
             }
 
-            // HC Attn mix (_xn is already quantized in _xqSeq/_xmeta)
+            // HC Attn mix (_xn is already quantized in _xqSeq/_xmeta; fuses _mixed Q8_1 quantization!)
             Q4ProfMark(ref tHc, () =>
-            {
-                RunHcMixSmallBatch(t.HcAttnDownInject, t.HcAttnUp, _xn, _inject, m, hcLr, hc, H, hcLr + hc);
-                K.Q4QuantizeXBatch(_mixed, _xqSeq, _xmeta, m, H);
-            });
+                RunHcMixSmallBatch(t.HcAttnDownInject, t.HcAttnUp, _xn, _inject, m, hcLr, hc, H, hcLr + hc, quantizeMixed: true));
 
             if (t.IsRecr)
             {
@@ -958,7 +976,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
                 {
                     K.Q4Tp2ArHcCombineNorm(_proj, _resHc, _inject, t.HcFfnNorm.Dev, _xn,
                         _tp.HostBuf0, _tp.HostBuf1, _tp.Seq0, _tp.Seq1, _dArEpoch, _tp.Rank, 1 + 2 * l,
-                        m, hc, H, c.Eps, _xqSeq, _xmeta);
+                        m, hc, H, c.Eps, _xqSeq, _xmeta, _tp.UseP2p);
                 }
                 else
                 {
@@ -989,7 +1007,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
                 {
                     K.Q4Tp2ArHcCombineNorm(_proj, _resHc, _inject, nextNormW, nextXn,
                         _tp.HostBuf0, _tp.HostBuf1, _tp.Seq0, _tp.Seq1, _dArEpoch, _tp.Rank, 2 + 2 * l,
-                        m, hc, H, c.Eps, nextXq, nextXm);
+                        m, hc, H, c.Eps, nextXq, nextXm, _tp.UseP2p);
                 }
                 else
                 {
@@ -1006,9 +1024,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         // Output HC head + LM head logits for all m tokens (_xn is already quantized in _xqSeq/_xmeta)
         Q4ProfMark(ref tHead, () =>
         {
-            RunHcMixSmallBatch(_outHcDown, _outHcUp, _xn, IntPtr.Zero, m, hcLr, hc, H, hcLr);
+            RunHcMixSmallBatch(_outHcDown, _outHcUp, _xn, IntPtr.Zero, m, hcLr, hc, H, hcLr, quantizeMixed: true);
 
-            K.Q4QuantizeXBatch(_mixed, _xqSeq, _xmeta, m, H);
             K.Q4Linear(_outWeight, _mixed, _xqSeq, _xmeta, _logits, m);
             if (saveSnaps)
                 K.Q4ArgmaxBatch(_logits, Cfg.Vocab, m, _argmaxPairs);
@@ -1018,19 +1035,29 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             Console.Error.WriteLine($"[q4-dec-prof m={m} pos={Pos}] emb={tEmb:F2} ple={tPle:F2} hc={tHc:F2} gdn={tGdn:F2} qsa={tQsa:F2} moe={tMoe:F2} ar={tAr:F2} head={tHead:F2} sum={tEmb+tPle+tHc+tGdn+tQsa+tMoe+tAr+tHead:F2} ms");
     }
 
-    void RunHcMixSmallBatch(TensorView hcDown, TensorView hcUp, IntPtr xn, IntPtr injectOut, int m, int hcLr, int hc, int H, int stride)
+    void RunHcMixSmallBatch(TensorView hcDown, TensorView hcUp, IntPtr xn, IntPtr injectOut, int m, int hcLr, int hc, int H, int stride, bool quantizeMixed = false)
     {
-        K.Q4Linear(hcDown, xn, _xqSeq, _xmeta, _loInject, m);
-        if (hcLr == 256)
+        if (_hcFuseDown && hcLr == 256 && m <= MaxSmallM
+            && hcDown.Type == GgmlType.Q8_0 && hcDown.PlaneMode == 6 && hcDown.Cols >= 4096 && (hcDown.Cols & 31) == 0
+            && hcDown.Rows == stride)
         {
-            K.Q4HcLoSiluQ8(_loInject, _xqSeq, _xmeta, injectOut, m, hcLr, hc, stride);
+            K.Q4HcDownSiluQ8(hcDown, _xqSeq, _xmeta, _loInject, _hcLoXq, _hcLoXm, injectOut, _moeTicket, m, hc);
         }
         else
         {
-            K.Q4HcLoSilu(_loInject, _lo, injectOut, m, hcLr, hc, stride);
-            K.Q4QuantizeXBatch(_lo, _xqSeq, _xmeta, m, hcLr);
+            K.Q4Linear(hcDown, xn, _xqSeq, _xmeta, _loInject, m);
+            if (hcLr == 256)
+            {
+                K.Q4HcLoSiluQ8(_loInject, _hcLoXq, _hcLoXm, injectOut, m, hcLr, hc, stride);
+            }
+            else
+            {
+                K.Q4HcLoSilu(_loInject, _lo, injectOut, m, hcLr, hc, stride);
+                K.Q4QuantizeXBatch(_lo, _hcLoXq, _hcLoXm, m, hcLr);
+            }
         }
-        K.Q4HcUpPreGated(hcUp, _lo, _xqSeq, _xmeta, xn, _hcGate, _mixed, m, hc, H);
+        K.Q4HcUpPreGated(hcUp, _lo, _hcLoXq, _hcLoXm, xn, _hcGate, _mixed, m, hc, H,
+            quantizeMixed ? _xqSeq : IntPtr.Zero, quantizeMixed ? _xmeta : IntPtr.Zero);
     }
 
     void RunQsaSmallBatch(int l, LayerT t, int posBase, int m, int ropeHalf, int topKPools, float attnScale, IntPtr dPos)
@@ -1729,15 +1756,14 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         K.Q4Linear(_mtp.EhProj, _mtpEh, _xqSeq, _xmeta, _resHc, m * hc);
 
         K.Q4HcGroupedRmsNorm(_resHc, t.HcAttnNorm.Dev, _xn, m, hc, H, c.Eps, _xqSeq, _xmeta);
-        RunHcMixSmallBatch(t.HcAttnDownInject, t.HcAttnUp, _xn, _inject, m, hcLr, hc, H, hcLr + hc);
+        RunHcMixSmallBatch(t.HcAttnDownInject, t.HcAttnUp, _xn, _inject, m, hcLr, hc, H, hcLr + hc, quantizeMixed: true);
 
-        K.Q4QuantizeXBatch(_mixed, _xqSeq, _xmeta, m, H);
         RunQsaSmallBatch(l, t, posBase, m, ropeHalf, topKPools, attnScale, dPos);
 
         if (_tp != null)
         {
             K.Q4Tp2ArHcCombineNorm(_proj, _resHc, _inject, t.HcFfnNorm.Dev, _xn,
-                _tp.HostBuf0, _tp.HostBuf1, _tp.Seq0, _tp.Seq1, _dArEpoch, _tp.Rank, 1, m, hc, H, c.Eps, _xqSeq, _xmeta);
+                _tp.HostBuf0, _tp.HostBuf1, _tp.Seq0, _tp.Seq1, _dArEpoch, _tp.Rank, 1, m, hc, H, c.Eps, _xqSeq, _xmeta, _tp.UseP2p);
         }
         else
         {
@@ -1756,7 +1782,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         if (_tp != null)
         {
             K.Q4Tp2ArHcCombineNorm(_proj, _resHc, _inject, nextNormW, nextXn,
-                _tp.HostBuf0, _tp.HostBuf1, _tp.Seq0, _tp.Seq1, _dArEpoch, _tp.Rank, 2, m, hc, H, c.Eps, nextXq, nextXm);
+                _tp.HostBuf0, _tp.HostBuf1, _tp.Seq0, _tp.Seq1, _dArEpoch, _tp.Rank, 2, m, hc, H, c.Eps, nextXq, nextXm, _tp.UseP2p);
         }
         else
         {
@@ -1771,14 +1797,20 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             IntPtr lastXn = Cuda.Ptr(_xn, (long)(m - 1) * hcDim * 4);
             if (m > 1)
                 K.Q4QuantizeXBatch(lastXn, _xqSeq, _xmeta, 1, hcDim);
-            RunHcMixSmallBatch(_mtp.HcHeadDown, _mtp.HcHeadUp, lastXn, IntPtr.Zero, 1, hcLr, hc, H, hcLr);
-            K.Q4QuantizeXBatch(_mixed, _xqSeq, _xmeta, 1, H);
-            if (_draftOutPQ != IntPtr.Zero)
-                K.Q4GemvQ40_2PM1(_draftOutPQ, _draftOutPSC, _xqSeq, _xmeta, _mtpLogits, _outWeight.Rows, _outWeight.Cols);
+            RunHcMixSmallBatch(_mtp.HcHeadDown, _mtp.HcHeadUp, lastXn, IntPtr.Zero, 1, hcLr, hc, H, hcLr, quantizeMixed: true);
+            if (_draftOutPQ != IntPtr.Zero && argmaxLogits && _draftFuseArgmax)
+            {
+                K.Q4GemvQ40_2PArgmaxM1(_draftOutPQ, _draftOutPSC, _xqSeq, _xmeta, _mtpLogits, _argmaxPairs, _outWeight.Rows, _outWeight.Cols);
+            }
             else
-                K.Q4Linear(_outWeight, _mixed, _xqSeq, _xmeta, _mtpLogits, 1);
-            if (argmaxLogits)
-                K.Q4ArgmaxBatch(_mtpLogits, Cfg.Vocab, 1, _argmaxPairs);
+            {
+                if (_draftOutPQ != IntPtr.Zero)
+                    K.Q4GemvQ40_2PM1(_draftOutPQ, _draftOutPSC, _xqSeq, _xmeta, _mtpLogits, _outWeight.Rows, _outWeight.Cols);
+                else
+                    K.Q4Linear(_outWeight, _mixed, _xqSeq, _xmeta, _mtpLogits, 1);
+                if (argmaxLogits)
+                    K.Q4ArgmaxBatch(_mtpLogits, Cfg.Vocab, 1, _argmaxPairs);
+            }
         }
     }
 

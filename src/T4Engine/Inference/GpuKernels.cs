@@ -47,11 +47,13 @@ public sealed class GpuKernels
     readonly IntPtr[] _q4GemvQ5K = new IntPtr[6];
     readonly IntPtr[] _q4GemvQ6K2P = new IntPtr[6];
     readonly IntPtr[] _q4HcUpPreGatedQ6K2P = new IntPtr[6];
+    readonly IntPtr[] _q4HcUpPreGatedI8 = new IntPtr[6];
+    readonly IntPtr[] _q4HcDownSiluQ8 = new IntPtr[6];
     readonly IntPtr[] _q4GemvF16Mw = new IntPtr[6];
     readonly IntPtr[] _q4ShGateUpSiluQ82P = new IntPtr[6];
-    IntPtr _q4Q6K2PToQ40_2P, _q4GemvQ40_2PM1;
+    IntPtr _q4RepackHcUpI8, _q4Q6K2PToQ40_2P, _q4GemvQ40_2PM1, _q4GemvQ40_2PArgmaxM1, _q4ArgmaxTriplesReduce;
     IntPtr _q4EmbedQ5K, _q4Tp2ArEmbedHc, _q4PfEmbedAddHc, _q4PfEmbedAddHcQ8, _q4Tp2ArF32, _q4F32ToQ80;
-    IntPtr _q4HcGroupedNorm, _q4HcLoSilu, _q4HcLoSiluQ8, _q4HcPreGated, _q4HcCombine, _q4Tp2ArHcCombineNorm, _q4Tp2ArHcCombineNormF16M1, _q4Tp2ArF16Sum, _q4HcCombineNormBatch, _q4RollbackStates;
+    IntPtr _q4HcGroupedNorm, _q4HcLoSilu, _q4HcLoSiluQ8, _q4HcPreGated, _q4HcCombine, _q4Tp2ArHcCombineNorm, _q4Tp2ArHcCombineNormF16M1, _q4Tp2ArF16Sum, _q4Tp2ArQ8Sum, _q4HcCombineNormBatch, _q4RollbackStates;
     IntPtr _q4Tp2PfArHcCombine, _q4Tp2PfArHcCombineNorm, _q4Tp2PfArHcCombineQ8, _q4Tp2PfArHcCombineNormQ8;
     IntPtr _q4MtpEhPrep, _q4PleGateNorm, _q4PleConvSiluAdd;
     IntPtr _q4ConvStepSnap, _q4GdnSplitQkvz, _q4GdnStepSig, _q4GdnRmsNormSigQ8;
@@ -1309,11 +1311,16 @@ public sealed class GpuKernels
             _q4GemvQ5K[mi] = Cuda.GetFunction(_q4Mod, "q4_gemv_dp4a_q5_k" + sfx, out _);
             _q4GemvQ6K2P[mi] = Cuda.GetFunction(_q4Mod, "q4_gemv_dp4a_q6_k_2p" + sfx, out _);
             _q4HcUpPreGatedQ6K2P[mi] = Cuda.GetFunction(_q4Mod, "q4_hc_up_pregated_q6k_2p" + sfx, out _);
+            _q4HcUpPreGatedI8[mi] = Cuda.GetFunction(_q4Mod, "q4_hc_up_pregated_i8" + sfx, out _);
+            _q4HcDownSiluQ8[mi] = Cuda.GetFunction(_q4Mod, "q4_hc_down_silu_q8" + sfx, out _);
             _q4GemvF16Mw[mi] = Cuda.GetFunction(_q4Mod, "q4_gemv_f16_mw" + sfx, out _);
             _q4ShGateUpSiluQ82P[mi] = Cuda.GetFunction(_q4Mod, "q4_sh_gate_up_silu_q8_2p" + sfx, out _);
         }
+        _q4RepackHcUpI8 = Cuda.GetFunction(_q4Mod, "q4_repack_hcup_q6k_to_i8", out _);
         _q4Q6K2PToQ40_2P = Cuda.GetFunction(_q4Mod, "q4_q6k2p_to_q4_0_2p", out _);
         _q4GemvQ40_2PM1 = Cuda.GetFunction(_q4Mod, "q4_gemv_dp4a_q4_0_2p_m1", out _);
+        _q4GemvQ40_2PArgmaxM1 = Cuda.GetFunction(_q4Mod, "q4_gemv_dp4a_q4_0_2p_argmax_m1", out _);
+        _q4ArgmaxTriplesReduce = Cuda.GetFunction(_q4Mod, "q4_argmax_triples_reduce", out _);
         _q4RepackQ80_2P = Cuda.GetFunction(_q4Mod, "q4_repack_q8_0_2p", out _);
         _q4DeqQ80_2PF16 = Cuda.GetFunction(_q4Mod, "q4_deq_q8_0_2p_f16", out _);
         _q4GemvBf16 = Cuda.GetFunction(_q4Mod, "q4_gemv_bf16", out _);
@@ -1334,6 +1341,7 @@ public sealed class GpuKernels
         _q4Tp2ArHcCombineNorm = Cuda.GetFunction(_q4Mod, "q4_tp2_ar_hc_combine_norm", out _);
         _q4Tp2ArHcCombineNormF16M1 = Cuda.GetFunction(_q4Mod, "q4_tp2_ar_hc_combine_norm_f16_m1", out _);
         _q4Tp2ArF16Sum = Cuda.GetFunction(_q4Mod, "q4_tp2_ar_f16_sum", out _);
+        _q4Tp2ArQ8Sum = Cuda.GetFunction(_q4Mod, "q4_tp2_ar_q8_sum", out _);
         _q4HcCombineNormBatch = Cuda.GetFunction(_q4Mod, "q4_hc_combine_norm_batch", out _);
         _q4RollbackStates = Cuda.GetFunction(_q4Mod, "q4_rollback_states", out _);
         _q4Tp2PfArHcCombine = Cuda.GetFunction(_q4Mod, "q4_tp2_pf_ar_hc_combine", out _);
@@ -1537,16 +1545,43 @@ public sealed class GpuKernels
 
     static readonly bool _q4HcFuseUp = Environment.GetEnvironmentVariable("T4_HC_FUSE_UP") != "0";
 
-    public void Q4HcUpPreGated(TensorView hcUp, IntPtr lo, IntPtr loXq, IntPtr loXm, IntPtr xn, IntPtr hcGate, IntPtr mixed, int m, int hc, int H)
+    public void Q4RepackHcUpQ6KToI8(TensorView hcUp, IntPtr dstQ4, IntPtr dstSC2, int H)
     {
+        Cuda.Launch(_q4RepackHcUpI8, H, 1, 1, 32,
+            new KArg[] { hcUp.PQ, hcUp.PSC, dstQ4, dstSC2, H });
+    }
+
+    public void Q4HcDownSiluQ8(TensorView hcDown, IntPtr xqSeq, IntPtr xmeta, IntPtr loInject, IntPtr loXqOut, IntPtr loXmOut, IntPtr injectOut, IntPtr ticket, int m, int hc)
+    {
+        Cuda.Launch(_q4HcDownSiluQ8[m - 1], (hcDown.Rows + 1) / 2, 1, 1, 256,
+            new KArg[] { hcDown.PQ, hcDown.PSC, xqSeq, xmeta, loInject, loXqOut, loXmOut, injectOut, ticket, hcDown.Rows, hcDown.Cols, hc });
+    }
+
+    public void Q4HcUpPreGated(TensorView hcUp, IntPtr lo, IntPtr loXq, IntPtr loXm, IntPtr xn, IntPtr hcGate, IntPtr mixed, int m, int hc, int H,
+        IntPtr mixedXq = default, IntPtr mixedXm = default)
+    {
+        if (_q4HcFuseUp && hcUp.HcUpI8Q != IntPtr.Zero && hc == 4 && hcUp.Cols == 256 && m <= 6)
+        {
+            bool fuseQuant = mixedXq != IntPtr.Zero && (H & 31) == 0;
+            Cuda.Launch(_q4HcUpPreGatedI8[m - 1], (H + 31) / 32, 1, 1, 256,
+                new KArg[] { hcUp.HcUpI8Q, hcUp.HcUpI8SC, loXq, loXm, xn, mixed,
+                             fuseQuant ? mixedXq : IntPtr.Zero, fuseQuant ? mixedXm : IntPtr.Zero, H });
+            if (!fuseQuant && mixedXq != IntPtr.Zero)
+                Q4QuantizeXBatch(mixed, mixedXq, mixedXm, m, H);
+            return;
+        }
         if (_q4HcFuseUp && hcUp.Type == GgmlType.Q6_K && hcUp.PlaneMode == 5 && hcUp.Cols == 256 && m <= 6)
         {
             Cuda.Launch(_q4HcUpPreGatedQ6K2P[m - 1], (H + 7) / 8, 1, 1, 256,
                 new KArg[] { hcUp.PQ, hcUp.PSC, loXq, loXm, xn, mixed, H, hc, hcUp.Cols });
+            if (mixedXq != IntPtr.Zero)
+                Q4QuantizeXBatch(mixed, mixedXq, mixedXm, m, H);
             return;
         }
         Q4Linear(hcUp, lo, loXq, loXm, hcGate, m);
         Q4HcPreGated(xn, hcGate, mixed, m, hc, H);
+        if (mixedXq != IntPtr.Zero)
+            Q4QuantizeXBatch(mixed, mixedXq, mixedXm, m, H);
     }
 
     public void Q4HcPreGated(IntPtr xn, IntPtr gate, IntPtr mixed, int m, int hc, int n)
@@ -1564,10 +1599,11 @@ public sealed class GpuKernels
     }
 
     static readonly bool _q4ArF32 = Environment.GetEnvironmentVariable("T4_AR_F32") == "1";
+    static readonly string? _q4ArQ8Env = Environment.GetEnvironmentVariable("T4_AR_Q8");
 
     public void Q4Tp2ArHcCombineNorm(IntPtr localOut, IntPtr resHc, IntPtr inject, IntPtr nextNormW, IntPtr nextXn,
         IntPtr hb0, IntPtr hb1, IntPtr seq0, IntPtr seq1, IntPtr dEpoch, int rank, int slot, int m, int hc, int n, float eps,
-        IntPtr nextXqSeq = default, IntPtr nextXmeta = default)
+        IntPtr nextXqSeq = default, IntPtr nextXmeta = default, bool useP2p = false)
     {
         if (_q4ArF32 || (n & 7) != 0)
         {
@@ -1587,8 +1623,14 @@ public sealed class GpuKernels
         }
         else
         {
-            Cuda.Launch(_q4Tp2ArF16Sum, 1, 1, 1, 256,
-                new KArg[] { localOut, hb0, hb1, seq0, seq1, dEpoch, rank, slot, m, n });
+            bool useQ8 = (_q4ArQ8Env == "1") || (_q4ArQ8Env != "0" && !useP2p);
+            int nBlocks = m * (n >> 5);
+            if (useQ8 && (n & 31) == 0 && nBlocks <= 512 && (nBlocks & 7) == 0)
+                Cuda.Launch(_q4Tp2ArQ8Sum, 1, 1, 1, 256,
+                    new KArg[] { localOut, hb0, hb1, seq0, seq1, dEpoch, rank, slot, m, n });
+            else
+                Cuda.Launch(_q4Tp2ArF16Sum, 1, 1, 1, 256,
+                    new KArg[] { localOut, hb0, hb1, seq0, seq1, dEpoch, rank, slot, m, n });
             Cuda.Launch(_q4HcCombineNormBatch, m * hc, 1, 1, 256,
                 new KArg[] { resHc, localOut, inject, nextNormW, nextXn, m, hc, n, eps, nextXqSeq, nextXmeta });
         }
@@ -1703,6 +1745,15 @@ public sealed class GpuKernels
     {
         Cuda.Launch(_q4GemvQ40_2PM1, (rows + 15) / 16, 1, 1, 256,
             new KArg[] { pq, psc, xqSeq, xmeta, y, rows, cols });
+    }
+
+    public void Q4GemvQ40_2PArgmaxM1(IntPtr pq, IntPtr psc, IntPtr xqSeq, IntPtr xmeta, IntPtr triplesScratch, IntPtr outPairs, int rows, int cols)
+    {
+        int nBlocks = (rows + 15) / 16;
+        Cuda.Launch(_q4GemvQ40_2PArgmaxM1, nBlocks, 1, 1, 256,
+            new KArg[] { pq, psc, xqSeq, xmeta, triplesScratch, rows, cols });
+        Cuda.Launch(_q4ArgmaxTriplesReduce, 1, 1, 1, 1024,
+            new KArg[] { triplesScratch, nBlocks, outPairs });
     }
 
     public void Q4MoeRouterTopk8(IntPtr logits, IntPtr topIdx, IntPtr topW, int m, int nExp)

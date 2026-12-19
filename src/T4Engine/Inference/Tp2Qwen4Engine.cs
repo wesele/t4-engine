@@ -146,6 +146,7 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
                 EvRead0 = evR0,
                 EvRead1 = evR1,
                 SyncBarrier = _syncBarrier,
+                UseP2p = _useP2p,
             };
         }
 
