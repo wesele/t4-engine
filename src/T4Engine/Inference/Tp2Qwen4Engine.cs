@@ -241,11 +241,7 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
 
     public void BindContext() { }
     public void Sync() => RunParallel(r => _engines[r].Sync());
-    public void Reset()
-    {
-        _dynDraft = 4;
-        RunParallel(r => _engines[r].Reset());
-    }
+    public void Reset() => RunParallel(r => _engines[r].Reset());
 
     public void ForwardToken(int tokenId)
     {
@@ -327,8 +323,8 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
 
     static readonly bool _mtpProf = Environment.GetEnvironmentVariable("T4_MTP_PROF")?.Trim() == "1";
     static readonly int _mtpMaxDraft = int.TryParse(Environment.GetEnvironmentVariable("T4_MTP_MAX_DRAFT"), out int md) ? md : 0;
-    static readonly bool _mtpAdaptive = Environment.GetEnvironmentVariable("T4_MTP_ADAPTIVE") != "0";
-    int _dynDraft = 4;
+    static readonly float _mtpConfThr = float.TryParse(Environment.GetEnvironmentVariable("T4_MTP_CONF_THR"), System.Globalization.CultureInfo.InvariantCulture, out float ct) ? ct : 0.60f;
+    static readonly int _mtpMinDraft = int.TryParse(Environment.GetEnvironmentVariable("T4_MTP_MIN_DRAFT"), out int mn) ? mn : 1;
 
     public int[] SpeculativeStepGreedy(int curTok, int maxDraft, int eos0, int eos1 = -1)
     {
@@ -339,18 +335,7 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
         }
 
         int capDraft = Math.Min(maxDraft, Qwen4Engine.MaxSmallM - 1);
-        if (_mtpMaxDraft > 0)
-        {
-            maxDraft = Math.Min(capDraft, _mtpMaxDraft);
-        }
-        else if (_mtpAdaptive && capDraft > 3)
-        {
-            maxDraft = Math.Min(capDraft, _dynDraft);
-        }
-        else
-        {
-            maxDraft = capDraft;
-        }
+        maxDraft = _mtpMaxDraft > 0 ? Math.Min(capDraft, _mtpMaxDraft) : capDraft;
         KProfTick();
         var sw = _mtpProf ? System.Diagnostics.Stopwatch.StartNew() : null;
         double tDraft = 0, tVerify = 0, tLogit = 0, tRollback = 0;
@@ -361,21 +346,32 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
         var drafts = new List<int>(maxDraft);
         int tok = curTok;
         int vocab0 = _engines[0].Cfg.Vocab;
+        float cumConf = 1.0f;
         for (int i = 0; i < maxDraft; i++)
         {
-            float v0 = 0, v1 = 0;
+            float v0 = 0, v1 = 0, v0_2 = 0, v1_2 = 0;
             int i0 = 0, i1 = 0;
             int step = i;
             int tCur = tok;
             RunParallel(r =>
             {
-                var (v, idx) = _engines[r].MtpDraftStepLocal(tCur, oldPos + step, usePendingH: step == 0);
-                if (r == 0) { v0 = v; i0 = idx; }
-                else { v1 = v; i1 = idx; }
+                var (v, idx, v2) = _engines[r].MtpDraftStepLocal(tCur, oldPos + step, usePendingH: step == 0);
+                if (r == 0) { v0 = v; i0 = idx; v0_2 = v2; }
+                else { v1 = v; i1 = idx; v1_2 = v2; }
             });
-            int d = v0 >= v1 ? i0 : (vocab0 + i1);
+            int d;
+            float bestV, secondV;
+            if (v0 >= v1) { d = i0; bestV = v0; secondV = MathF.Max(v0_2, v1); }
+            else { d = vocab0 + i1; bestV = v1; secondV = MathF.Max(v1_2, v0); }
             drafts.Add(d);
             if (d == eos0 || (eos1 >= 0 && d == eos1)) break;
+            if (_mtpConfThr > 0f)
+            {
+                float margin = bestV - secondV;
+                float p = margin >= 16f ? 1f : (margin <= -16f ? 0f : 1f / (1f + MathF.Exp(-margin)));
+                cumConf *= p;
+                if (drafts.Count >= _mtpMinDraft && cumConf < _mtpConfThr) break;
+            }
             tok = d;
         }
         LastDraftCount = drafts.Count;
@@ -421,13 +417,6 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
             }
         }
         LastAcceptedCount = accepted;
-        if (_mtpAdaptive && _mtpMaxDraft <= 0)
-        {
-            if (accepted >= drafts.Count && drafts.Count == maxDraft)
-                _dynDraft = Math.Min(Qwen4Engine.MaxSmallM - 1, _dynDraft + 1);
-            else if (accepted <= 1)
-                _dynDraft = Math.Max(3, _dynDraft - 1);
-        }
 
         int nKept = 1 + accepted;
         RunParallel(r => _engines[r].RollbackTrunkAndSyncMtp(oldPos, batch, nKept, pleBefore, r == 0 ? convBefore0 : convBefore1));

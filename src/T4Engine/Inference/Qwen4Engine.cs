@@ -119,7 +119,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     IntPtr _idxScores;
     long _idxScoresCapFloats;
 
-    readonly int[] _argmaxPairsHost = new int[12];
+    readonly int[] _argmaxPairsHost = new int[MaxSmallM * 3];
     readonly float[] _pleHostSmall;
     readonly int[] _pleIdxSmall;
     readonly IntPtr _pinnedSmallHost;
@@ -457,7 +457,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         _shGateLogit = Alloc(maxM * 4);
 
         _logits = Alloc((long)maxM * cfg.Vocab * 4);
-        _argmaxPairs = Alloc(maxM * 8L);
+        _argmaxPairs = Alloc(maxM * 12L);
 
         // Optional Q4_0 2-plane copy of output.weight for MTP Draft only (143 MB/GPU; Verify still uses Q6_K -> 100% lossless!)
         if (_hasMtp && _outWeight.Type == GgmlType.Q6_K && _outWeight.PlaneMode == 5
@@ -1798,7 +1798,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         }
     }
 
-    internal (float val, int id) MtpDraftStepLocal(int tok, int pos, bool usePendingH)
+    internal (float val, int id, float val2) MtpDraftStepLocal(int tok, int pos, bool usePendingH)
     {
         if (usePendingH && _mtpDeferredCount > 0)
         {
@@ -1815,8 +1815,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             IntPtr hSrc = usePendingH ? _dPendingH : _mtpOutH;
             RunMtpSmallBatch(new[] { tok }, 1, hSrc, pos, computeLogits: true, argmaxLogits: true);
         }
-        Cuda.DtoH(_argmaxPairs, _argmaxPairsHost, 2);
-        return (BitConverter.Int32BitsToSingle(_argmaxPairsHost[1]), _argmaxPairsHost[0]);
+        Cuda.DtoH(_argmaxPairs, _argmaxPairsHost, 3);
+        return (BitConverter.Int32BitsToSingle(_argmaxPairsHost[1]), _argmaxPairsHost[0], BitConverter.Int32BitsToSingle(_argmaxPairsHost[2]));
     }
 
     internal void RollbackTrunkAndSyncMtp(int oldPos, int[] batchIds, int nKept, int pleWriteBefore, int[] convWriteBefore)
@@ -1892,7 +1892,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         int tok = curTok;
         for (int i = 0; i < maxDraft; i++)
         {
-            var (_, d) = MtpDraftStepLocal(tok, oldPos + i, usePendingH: i == 0);
+            var (_, d, _) = MtpDraftStepLocal(tok, oldPos + i, usePendingH: i == 0);
             drafts.Add(d);
             if (d == eos0 || (eos1 >= 0 && d == eos1)) break;
             tok = d;
@@ -1942,11 +1942,11 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
     internal void ReadBatchedArgmax(int m, float[] vals, int[] ids)
     {
-        Cuda.DtoH(_argmaxPairs, _argmaxPairsHost, m * 2);
+        Cuda.DtoH(_argmaxPairs, _argmaxPairsHost, m * 3);
         for (int i = 0; i < m; i++)
         {
-            ids[i] = _argmaxPairsHost[i * 2 + 0];
-            vals[i] = BitConverter.Int32BitsToSingle(_argmaxPairsHost[i * 2 + 1]);
+            ids[i] = _argmaxPairsHost[i * 3 + 0];
+            vals[i] = BitConverter.Int32BitsToSingle(_argmaxPairsHost[i * 3 + 1]);
         }
     }
 
@@ -1954,7 +1954,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     {
         IntPtr src = Cuda.Ptr(_logits, (long)row * Cfg.Vocab * 4);
         K.Q4ArgmaxBatch(src, Cfg.Vocab, 1, _argmaxPairs);
-        Cuda.DtoH(_argmaxPairs, _argmaxPairsHost, 2);
+        Cuda.DtoH(_argmaxPairs, _argmaxPairsHost, 3);
         return (BitConverter.Int32BitsToSingle(_argmaxPairsHost[1]), _argmaxPairsHost[0]);
     }
 

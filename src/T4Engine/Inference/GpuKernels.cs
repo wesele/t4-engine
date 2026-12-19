@@ -1458,7 +1458,7 @@ public sealed class GpuKernels
         }
         else if (w.Type == GgmlType.Q5_K)
         {
-            Cuda.Launch(_q4GemvQ5K[m - 1], (rows + 7) / 8, 1, 1, 256,
+            Cuda.Launch(_q4GemvQ5K[m - 1], (rows + 15) / 16, 1, 1, 256,
                 new KArg[] { w.Dev, xqSeq, xmeta, y, rows, cols, w.RowBytes });
         }
         else if (w.Type == GgmlType.F16 && w.PlaneMode == 0)
