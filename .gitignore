@@ -1,0 +1,8 @@
+# Build and benchmark output
+bin/
+obj/
+/out/
+
+# Local files containing credentials
+/AGENTS.md
+/tools/sync_run.py
