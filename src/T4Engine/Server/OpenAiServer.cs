@@ -923,7 +923,7 @@ public static class OpenAiServer
                 {
                     if (pendingMtp != null && pendingMtp.Count == 0)
                     {
-                        int maxDraft = Math.Min(3, Math.Min(maxTokens - genIds.Count - 1, eng.MaxSeq - eng.Pos - 4));
+                        int maxDraft = Math.Min(5, Math.Min(maxTokens - genIds.Count - 1, eng.MaxSeq - eng.Pos - 6));
                         if (maxDraft > 0)
                         {
                             var stepToks = mtp!.SpeculativeStepGreedy(next, maxDraft, state.EosId, state.EndOfTextId);

@@ -59,7 +59,7 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
 
         const int maxSlots = 96;
         long seqRegionBytes = maxSlots * 256L;
-        long hbBytes = (long)maxSlots * 4 * fullCfg.Hidden * 4L; // supports m <= 4 UVA F32 AllReduce
+        long hbBytes = (long)maxSlots * Qwen4Engine.MaxSmallM * fullCfg.Hidden * 4L; // supports m <= 6 P2P/UVA F32 AllReduce
         long pfBytes = 4096L * fullCfg.Hidden * 2L;
         long totalPinned = seqRegionBytes + 2 * hbBytes + 4 * pfBytes;
 
@@ -241,7 +241,11 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
 
     public void BindContext() { }
     public void Sync() => RunParallel(r => _engines[r].Sync());
-    public void Reset() => RunParallel(r => _engines[r].Reset());
+    public void Reset()
+    {
+        _dynDraft = 4;
+        RunParallel(r => _engines[r].Reset());
+    }
 
     public void ForwardToken(int tokenId)
     {
@@ -323,6 +327,8 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
 
     static readonly bool _mtpProf = Environment.GetEnvironmentVariable("T4_MTP_PROF")?.Trim() == "1";
     static readonly int _mtpMaxDraft = int.TryParse(Environment.GetEnvironmentVariable("T4_MTP_MAX_DRAFT"), out int md) ? md : 0;
+    static readonly bool _mtpAdaptive = Environment.GetEnvironmentVariable("T4_MTP_ADAPTIVE") != "0";
+    int _dynDraft = 4;
 
     public int[] SpeculativeStepGreedy(int curTok, int maxDraft, int eos0, int eos1 = -1)
     {
@@ -332,7 +338,19 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
             return new[] { GreedyNext() };
         }
 
-        if (_mtpMaxDraft > 0) maxDraft = Math.Min(maxDraft, _mtpMaxDraft);
+        int capDraft = Math.Min(maxDraft, Qwen4Engine.MaxSmallM - 1);
+        if (_mtpMaxDraft > 0)
+        {
+            maxDraft = Math.Min(capDraft, _mtpMaxDraft);
+        }
+        else if (_mtpAdaptive && capDraft > 3)
+        {
+            maxDraft = Math.Min(capDraft, _dynDraft);
+        }
+        else
+        {
+            maxDraft = capDraft;
+        }
         KProfTick();
         var sw = _mtpProf ? System.Diagnostics.Stopwatch.StartNew() : null;
         double tDraft = 0, tVerify = 0, tLogit = 0, tRollback = 0;
@@ -403,6 +421,13 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
             }
         }
         LastAcceptedCount = accepted;
+        if (_mtpAdaptive && _mtpMaxDraft <= 0)
+        {
+            if (accepted >= drafts.Count && drafts.Count == maxDraft)
+                _dynDraft = Math.Min(Qwen4Engine.MaxSmallM - 1, _dynDraft + 1);
+            else if (accepted <= 1)
+                _dynDraft = Math.Max(3, _dynDraft - 1);
+        }
 
         int nKept = 1 + accepted;
         RunParallel(r => _engines[r].RollbackTrunkAndSyncMtp(oldPos, batch, nKept, pleBefore, r == 0 ? convBefore0 : convBefore1));

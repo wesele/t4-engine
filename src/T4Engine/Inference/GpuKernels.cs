@@ -41,14 +41,14 @@ public sealed class GpuKernels
     // qwen4exp module (lazily compiled on first EnsureQwen4() call)
     IntPtr _q4Mod;
     IntPtr _q4QuantBatch, _q4GemvQ80, _q4RepackQ80_2P, _q4DeqQ80_2PF16, _q4GemvBf16, _q4GemvBf16Mw, _q4GemvF32, _q4GemvF32Mw;
-    readonly IntPtr[] _q4GemvQ80_2PX2 = new IntPtr[4];
-    readonly IntPtr[] _q4GemvQ80_2PSmall = new IntPtr[4];
-    readonly IntPtr[] _q4GemvQ80_2PMw = new IntPtr[4];
-    readonly IntPtr[] _q4GemvQ5K = new IntPtr[4];
-    readonly IntPtr[] _q4GemvQ6K2P = new IntPtr[4];
-    readonly IntPtr[] _q4HcUpPreGatedQ6K2P = new IntPtr[4];
-    readonly IntPtr[] _q4GemvF16Mw = new IntPtr[4];
-    readonly IntPtr[] _q4ShGateUpSiluQ82P = new IntPtr[4];
+    readonly IntPtr[] _q4GemvQ80_2PX2 = new IntPtr[6];
+    readonly IntPtr[] _q4GemvQ80_2PSmall = new IntPtr[6];
+    readonly IntPtr[] _q4GemvQ80_2PMw = new IntPtr[6];
+    readonly IntPtr[] _q4GemvQ5K = new IntPtr[6];
+    readonly IntPtr[] _q4GemvQ6K2P = new IntPtr[6];
+    readonly IntPtr[] _q4HcUpPreGatedQ6K2P = new IntPtr[6];
+    readonly IntPtr[] _q4GemvF16Mw = new IntPtr[6];
+    readonly IntPtr[] _q4ShGateUpSiluQ82P = new IntPtr[6];
     IntPtr _q4Q6K2PToQ40_2P, _q4GemvQ40_2PM1;
     IntPtr _q4EmbedQ5K, _q4Tp2ArEmbedHc, _q4PfEmbedAddHc, _q4PfEmbedAddHcQ8, _q4Tp2ArF32, _q4F32ToQ80;
     IntPtr _q4HcGroupedNorm, _q4HcLoSilu, _q4HcLoSiluQ8, _q4HcPreGated, _q4HcCombine, _q4Tp2ArHcCombineNorm, _q4Tp2ArHcCombineNormF16M1, _q4Tp2ArF16Sum, _q4HcCombineNormBatch, _q4RollbackStates;
@@ -57,10 +57,10 @@ public sealed class GpuKernels
     IntPtr _q4ConvStepSnap, _q4GdnSplitQkvz, _q4GdnStepSig, _q4GdnRmsNormSigQ8;
     IntPtr _q4MoeRouterTopk8, _q4MoeDedupSlots, _q4MoeGateUpDp4a, _q4MoeGateUpDedup, _q4MoeDownDp4aAddSh, _q4SiluMul;
     IntPtr _q4MoeGateUpIq4C2048, _q4MoeDownQ4KC256AddSh, _q4MoeGateUpDedupIq4C2048;
-    readonly IntPtr[] _q4MoeDownDedupQ4KC256 = new IntPtr[3];
-    readonly IntPtr[] _q4MoePre = new IntPtr[4];
+    readonly IntPtr[] _q4MoeDownDedupQ4KC256 = new IntPtr[5];
+    readonly IntPtr[] _q4MoePre = new IntPtr[6];
     static readonly bool _q4MoeSpec = Environment.GetEnvironmentVariable("T4_MOE_SPEC") != "0";
-    readonly IntPtr[] _q4MoeDownDedupAddSh = new IntPtr[3];
+    readonly IntPtr[] _q4MoeDownDedupAddSh = new IntPtr[5];
     IntPtr _q4MoeGroupSort, _q4MoeGroupedGateUp, _q4MoeGroupedDown, _q4AddShexpGated;
     IntPtr _q4MoeGatherF16, _q4MoeTcGateUp, _q4MoeTcDown, _q4MoeScatterAdd;
     IntPtr _q4QsaQkNormRope, _q4IdxKAppend, _q4IdxKPool, _q4IdxQNormRope, _q4LightningIdxScore, _q4LightningIdxScoreTc, _q4IdxTopk512;
@@ -1300,7 +1300,7 @@ public sealed class GpuKernels
         _q4Mod = Cuda.CompileModule(ReadResource("T4Engine.Kernels.qwen4.cu"), "qwen4");
         _q4QuantBatch = Cuda.GetFunction(_q4Mod, "q4_quantize_x_q8_1_batch", out _);
         _q4GemvQ80 = Cuda.GetFunction(_q4Mod, "q4_gemv_dp4a_q8_0", out _);
-        for (int mi = 0; mi < 4; mi++)
+        for (int mi = 0; mi < 6; mi++)
         {
             string sfx = $"_m{mi + 1}";
             _q4GemvQ80_2PX2[mi] = Cuda.GetFunction(_q4Mod, "q4_gemv_dp4a_q8_0_2p_x2" + sfx, out _);
@@ -1354,12 +1354,12 @@ public sealed class GpuKernels
         _q4MoeDownDp4aAddSh = Cuda.GetFunction(_q4Mod, "q4_moe_down_dp4a_add_sh", out _);
         _q4MoeGateUpIq4C2048 = Cuda.GetFunction(_q4Mod, "q4_moe_gate_up_iq4_c2048", out _);
         _q4MoeDownQ4KC256AddSh = Cuda.GetFunction(_q4Mod, "q4_moe_down_q4k_c256_add_sh", out _);
-        for (int mi = 0; mi < 4; mi++)
+        for (int mi = 0; mi < 6; mi++)
             _q4MoePre[mi] = Cuda.GetFunction(_q4Mod, $"q4_moe_pre_m{mi + 1}", out _);
         _q4MoeGateUpDedupIq4C2048 = Cuda.GetFunction(_q4Mod, "q4_moe_gate_up_dedup_iq4_c2048", out _);
-        for (int mi = 0; mi < 3; mi++)
+        for (int mi = 0; mi < 5; mi++)
             _q4MoeDownDedupQ4KC256[mi] = Cuda.GetFunction(_q4Mod, $"q4_moe_down_dedup_q4k_c256_m{mi + 2}", out _);
-        for (int mi = 0; mi < 3; mi++)
+        for (int mi = 0; mi < 5; mi++)
             _q4MoeDownDedupAddSh[mi] = Cuda.GetFunction(_q4Mod, $"q4_moe_down_dedup_add_sh_m{mi + 2}", out _);
         _q4SiluMul = Cuda.GetFunction(_q4Mod, "q4_silu_mul", out _);
         _q4MoeGroupSort = Cuda.GetFunction(_q4Mod, "q4_moe_group_sort", out _);
@@ -1414,12 +1414,12 @@ public sealed class GpuKernels
     {
         if (m <= 0) return;
         int rows = w.Rows, cols = w.Cols;
-        if (m > 4)
+        if (m > 6)
         {
             int nB = cols >> 5;
-            for (int t0 = 0; t0 < m; t0 += 4)
+            for (int t0 = 0; t0 < m; t0 += 6)
             {
-                int step = Math.Min(4, m - t0);
+                int step = Math.Min(6, m - t0);
                 IntPtr xSub = x != IntPtr.Zero ? Cuda.Ptr(x, (long)t0 * cols * 4) : IntPtr.Zero;
                 IntPtr xqSub = xqSeq != IntPtr.Zero ? Cuda.Ptr(xqSeq, (long)t0 * nB * 4 * 8) : IntPtr.Zero;
                 IntPtr xmSub = xmeta != IntPtr.Zero ? Cuda.Ptr(xmeta, (long)t0 * nB * 8) : IntPtr.Zero;
@@ -1539,7 +1539,7 @@ public sealed class GpuKernels
 
     public void Q4HcUpPreGated(TensorView hcUp, IntPtr lo, IntPtr loXq, IntPtr loXm, IntPtr xn, IntPtr hcGate, IntPtr mixed, int m, int hc, int H)
     {
-        if (_q4HcFuseUp && hcUp.Type == GgmlType.Q6_K && hcUp.PlaneMode == 5 && hcUp.Cols == 256 && m <= 4)
+        if (_q4HcFuseUp && hcUp.Type == GgmlType.Q6_K && hcUp.PlaneMode == 5 && hcUp.Cols == 256 && m <= 6)
         {
             Cuda.Launch(_q4HcUpPreGatedQ6K2P[m - 1], (H + 7) / 8, 1, 1, 256,
                 new KArg[] { hcUp.PQ, hcUp.PSC, loXq, loXm, xn, mixed, H, hc, hcUp.Cols });
@@ -1722,7 +1722,7 @@ public sealed class GpuKernels
 
     public void Q4MoeDedupSlots(IntPtr topIdx, IntPtr uniqExp, IntPtr uniqCnt, IntPtr uniqSlots, IntPtr dNumUniq, int nSlots)
     {
-        Cuda.Launch(_q4MoeDedupSlots, 1, 1, 1, 32,
+        Cuda.Launch(_q4MoeDedupSlots, 1, 1, 1, 64,
             new KArg[] { topIdx, uniqExp, uniqCnt, uniqSlots, dNumUniq, nSlots });
     }
 
@@ -1900,9 +1900,9 @@ public sealed class GpuKernels
     {
         if (heads / kvHeads == 8)
         {
-            if (m <= 4 && partial != IntPtr.Zero)
+            if (m <= 6 && partial != IntPtr.Zero)
             {
-                int nSplits = m == 1 ? 40 : (m == 2 ? 20 : 16);
+                int nSplits = m == 1 ? 40 : (m == 2 ? 20 : (m <= 4 ? 16 : 12));
                 Cuda.Launch(_q4QsaAttnSplit, nSplits, m, kvHeads, 256,
                     new KArg[] { q, pagesK, pagesV, topPools, partial, posBase, m, heads, kvHeads, headDim, topKPools, scale, dPos, nSplits });
                 Cuda.Launch(_q4QsaAttnReduce, m * heads, 1, 1, 256,

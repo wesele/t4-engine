@@ -97,13 +97,14 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     readonly ulong[][] _idxRawHostPages, _idxPoolHostPages;
     readonly IntPtr[] _idxRawDevPages, _idxPoolDevPages;
 
-    // ---- decode / verify scratch (sized for m <= 4) ----
+    // ---- decode / verify scratch (sized for m <= 6) ----
+    public const int MaxSmallM = 6;
     readonly IntPtr _tokIds, _dPos, _embBuf, _resHc, _xn, _loInject, _lo, _inject, _hcGate, _mixed, _proj;
     readonly IntPtr _decIdxScores;
-    readonly IntPtr[,] _fwdGraphs = new IntPtr[4, 2]; // [m-1, saveSnaps ? 1 : 0]
+    readonly IntPtr[,] _fwdGraphs = new IntPtr[6, 2]; // [m-1, saveSnaps ? 1 : 0]
     IntPtr _mtpDraftGraph0, _mtpDraftGraphN;
-    readonly IntPtr[] _mtpFusedDraftGraphs = new IntPtr[3]; // [m-2] for fused catchup+draft0 (m=2..4)
-    readonly IntPtr[] _mtpCatchupGraphs = new IntPtr[3]; // [m-1] for m=1..3
+    readonly IntPtr[] _mtpFusedDraftGraphs = new IntPtr[5]; // [m-2] for fused catchup+draft0 (m=2..6)
+    readonly IntPtr[] _mtpCatchupGraphs = new IntPtr[5]; // [m-1] for m=1..5
     readonly IntPtr _xqSeq, _xmeta;
     readonly IntPtr _pleEmb, _pleKey, _pleVal, _pleGated, _pleNormConv;
     readonly IntPtr _qkvz, _qkv, _z, _convOut, _ba, _gated;
@@ -118,7 +119,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     IntPtr _idxScores;
     long _idxScoresCapFloats;
 
-    readonly int[] _argmaxPairsHost = new int[8];
+    readonly int[] _argmaxPairsHost = new int[12];
     readonly float[] _pleHostSmall;
     readonly int[] _pleIdxSmall;
     readonly IntPtr _pinnedSmallHost;
@@ -128,7 +129,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     int _mtpPos;
     bool _hasPendingH;
     int _lastLogitRow;
-    readonly int[] _mtpDeferredIds = new int[4];
+    readonly int[] _mtpDeferredIds = new int[6];
     int _mtpDeferredCount;
 
     // ---- GEMM dequant scratch ----
@@ -300,8 +301,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
                 if (_hasMtp)
                 {
-                    _snapConvRing[l] = Alloc(3L * (cfg.ConvKernel - 1) * qkvDim * 4);
-                    _snapGdnState[l] = Alloc(3L * cfg.NumVHeads * cfg.HeadKDim * cfg.HeadVDim * 4);
+                    _snapConvRing[l] = Alloc(5L * (cfg.ConvKernel - 1) * qkvDim * 4);
+                    _snapGdnState[l] = Alloc(5L * cfg.NumVHeads * cfg.HeadKDim * cfg.HeadVDim * 4);
                 }
             }
             else
@@ -347,7 +348,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         {
             _pleRing = Alloc((long)pleHist * hcDim * 4);
             if (_hasMtp)
-                _snapPleRing = Alloc(3L * pleHist * hcDim * 4);
+                _snapPleRing = Alloc(5L * pleHist * hcDim * 4);
         }
 
         if (_hasMtp)
@@ -391,8 +392,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             Cuda.Memset(_dArEpoch, 0, 4);
         }
 
-        // ---- decode / verify scratch (m <= 4) ----
-        const int maxM = 4;
+        // ---- decode / verify scratch (m <= 6) ----
+        const int maxM = MaxSmallM;
         int H = cfg.Hidden;
         _tokIds = Alloc(maxM * 4);
         _dPos = Alloc(4);
@@ -406,9 +407,9 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         _mixed = Alloc((long)maxM * H * 4);
         _proj = Alloc((long)maxM * H * 4);
 
-        // Enough for max(m=4, cols=8192) and max(slots=32, cols=512)
-        _xqSeq = Alloc(32L * (8192 / 32) * 4 * 8);
-        _xmeta = Alloc(32L * (8192 / 32) * 8);
+        // Enough for max(m=6, cols=8192) and max(slots=48, cols=512)
+        _xqSeq = Alloc(48L * (8192 / 32) * 4 * 8);
+        _xmeta = Alloc(48L * (8192 / 32) * 8);
 
         int pleDim = Math.Max(1, cfg.PleHeads * cfg.PleHeadDim);
         _pleEmb = Alloc((long)maxM * pleDim * 4);
@@ -444,9 +445,9 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         _moeTopIdx = Alloc((long)maxM * cfg.ExpertUsed * 4);
         _moeTopW = Alloc((long)maxM * cfg.ExpertUsed * 4);
         _moeHidden = Alloc((long)maxM * cfg.ExpertUsed * cfg.ExpertFfn * 4);
-        _moeUniqExp = Alloc(32 * 4);
-        _moeUniqCnt = Alloc(32 * 4);
-        _moeUniqSlots = Alloc(128 * 4);
+        _moeUniqExp = Alloc(48 * 4);
+        _moeUniqCnt = Alloc(48 * 4);
+        _moeUniqSlots = Alloc(48 * 6 * 4);
         _moeNumUniq = Alloc(4);
         _moeTicket = Alloc(4);
         Cuda.Memset(_moeTicket, 0, 4);
@@ -822,7 +823,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             throw new InvalidOperationException($"pos ({Pos} + {m}) exceeds max-seq {MaxSeq}");
         EnsureKvPages(Pos + m);
 
-        bool useGraph = Environment.GetEnvironmentVariable("T4_Q4_GRAPH") != "0" && !_q4Prof && !K.Prof && m <= 4;
+        bool useGraph = Environment.GetEnvironmentVariable("T4_Q4_GRAPH") != "0" && !_q4Prof && !K.Prof && m <= MaxSmallM;
 
         if (_tp != null)
         {
@@ -1093,8 +1094,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     void RunMoeSmallBatch(LayerT t, int m)
     {
         var c = Cfg;
-        bool dedup = _moeDedup && m >= 2 && m <= 4;
-        bool fusedPre = _moeFusePre && m <= 4 && c.ExpertCount == 256 && c.ExpertUsed == 8 && c.Hidden % 256 == 0
+        bool dedup = _moeDedup && m >= 2 && m <= MaxSmallM;
+        bool fusedPre = _moeFusePre && m <= MaxSmallM && c.ExpertCount == 256 && c.ExpertUsed == 8 && c.Hidden % 256 == 0
             && t.MoeRouter.Type == GgmlType.F16 && t.MoeRouter.PlaneMode == 0
             && t.ShGateInp.Type == GgmlType.F32 && t.ShGateInp.Rows == 1;
         if (fusedPre)
@@ -1117,7 +1118,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             K.Q4MoeGateUpDp4a(t.MoeGate, t.MoeUp, _xqSeq, _xmeta, _moeTopIdx, _moeHidden, m);
 
         // Shared expert (reuses _xqSeq/_xmeta of _mixed!)
-        if (m <= 4 && t.ShGate.Type == GgmlType.Q8_0 && t.ShGate.PlaneMode == 6
+        if (m <= MaxSmallM && t.ShGate.Type == GgmlType.Q8_0 && t.ShGate.PlaneMode == 6
             && t.ShUp.Type == GgmlType.Q8_0 && t.ShUp.PlaneMode == 6 && t.ShGate.Cols % 32 == 0)
         {
             K.Q4ShGateUpSilu(t.ShGate, t.ShUp, _xqSeq, _xmeta, _shGate, m);
@@ -1190,7 +1191,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         int pos = Pos;
         if (_mtpDeferredCount > 0) FlushDeferredMtpCatchup();
 
-        if (m <= 4)
+        if (m <= MaxSmallM)
         {
             var sub = new int[m];
             Array.Copy(ids, start, sub, 0, m);
@@ -1474,7 +1475,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             posBase, m, c.Heads, c.KvHeads, c.HeadDim, ropeHalf, c.Eps);
         K.KvAppendPaged(_pfK, _pfV, _kvDevPagesK[l], _kvDevPagesV[l], IntPtr.Zero, posBase, m, c.KvHeads, c.HeadDim);
 
-        K.Q4QsaAttn(_pfQ, _pfQGate, _kvDevPagesK[l], _kvDevPagesV[l], _pfIdxTopPools, m <= 4 ? _fdPartial : IntPtr.Zero, _pfAttnOut,
+        K.Q4QsaAttn(_pfQ, _pfQGate, _kvDevPagesK[l], _kvDevPagesV[l], _pfIdxTopPools, m <= MaxSmallM ? _fdPartial : IntPtr.Zero, _pfAttnOut,
             posBase, m, c.Heads, c.KvHeads, c.HeadDim, topKPools, attnScale);
 
         K.F32ToF16(_pfAttnOut, _pfX16, (long)m * c.Heads * c.HeadDim);
@@ -1636,8 +1637,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
         bool useGraph = Environment.GetEnvironmentVariable("T4_Q4_GRAPH") != "0" && !_q4Prof && !K.Prof
                      && ((m == 1 && computeLogits && argmaxLogits && (hSrc == _dPendingH || hSrc == _mtpOutH))
-                         || (m >= 2 && m <= 4 && computeLogits && argmaxLogits && hSrc == _mtpH)
-                         || (!computeLogits && m >= 1 && m <= 3 && (hSrc == _resHc || hSrc == _mtpH)));
+                         || (m >= 2 && m <= MaxSmallM && computeLogits && argmaxLogits && hSrc == _mtpH)
+                         || (!computeLogits && m >= 1 && m <= MaxSmallM - 1 && (hSrc == _resHc || hSrc == _mtpH)));
 
         if (_tp != null)
         {
@@ -1882,6 +1883,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             int next = GreedyNext();
             return new[] { next };
         }
+        maxDraft = Math.Min(maxDraft, MaxSmallM - 1);
 
         int oldPos = Pos;
         EnsureMtpSyncedBeforeDraft(oldPos);
@@ -2136,7 +2138,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     public void Dispose()
     {
         Cuda.BindContext();
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < MaxSmallM; i++)
             for (int j = 0; j < 2; j++)
             {
                 Cuda.DestroyGraphExec(_fwdGraphs[i, j]);
@@ -2144,7 +2146,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             }
         Cuda.DestroyGraphExec(_mtpDraftGraph0); _mtpDraftGraph0 = IntPtr.Zero;
         Cuda.DestroyGraphExec(_mtpDraftGraphN); _mtpDraftGraphN = IntPtr.Zero;
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < MaxSmallM - 1; i++)
         {
             Cuda.DestroyGraphExec(_mtpFusedDraftGraphs[i]);
             _mtpFusedDraftGraphs[i] = IntPtr.Zero;

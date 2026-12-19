@@ -175,7 +175,7 @@ extern "C" __global__ void q4_gemv_dp4a_q8_0(
     const int b0 = lane >> 2;
     const int p8 = (lane & 3) * 8;
 
-    float acc[4] = {0.f, 0.f, 0.f, 0.f};
+    float acc[6] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     for (int b = b0; b < nB; b += 8)
     {
         const uint8_t* blk = wr + (long long)b * 34;
@@ -331,6 +331,8 @@ extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_x2_m1(const int8_t* __restrict__
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_x2_m2(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_x2_impl<2>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_x2_m3(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_x2_impl<3>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_x2_m4(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_x2_impl<4>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_x2_m5(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_x2_impl<5>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_x2_m6(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_x2_impl<6>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 
 // Q8_0 2-plane __dp4a GEMV (2 rows/warp, 8-byte uint2 loads, keeps all 32 lanes active for cols == 256)
 template<int M>
@@ -402,6 +404,8 @@ extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_small_m1(const int8_t* __restric
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_small_m2(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_small_impl<2>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_small_m3(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_small_impl<3>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_small_m4(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_small_impl<4>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_small_m5(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_small_impl<5>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_small_m6(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_small_impl<6>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 
 // Q8_0 2-plane multi-warp-per-row GEMV (1 row/block, 4 or 8 warps/block) for low-row / wide-col matrices (e.g. 260x8192, 64x2048)
 template<int M>
@@ -488,6 +492,8 @@ extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_mw_m1(const int8_t* __restrict__
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_mw_m2(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_mw_impl<2>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_mw_m3(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_mw_impl<3>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_mw_m4(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_mw_impl<4>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_mw_m5(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_mw_impl<5>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_gemv_dp4a_q8_0_2p_mw_m6(const int8_t* __restrict__ PQ, const __half* __restrict__ PSC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_gemv_dp4a_q8_0_2p_mw_impl<6>(PQ, PSC, xqSeq, xmeta, y, rows, cols); }
 
 // ---- Fused Shared Expert Gate + Up + SiLU (Q8_0 2-plane, 1 row/block, 128 threads, uint4 loads, m=1..4) ----
 template<int M>
@@ -558,6 +564,8 @@ extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m1(const int8_t* __restrict_
 extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m2(const int8_t* __restrict__ PG, const __half* __restrict__ SG, const int8_t* __restrict__ PU, const __half* __restrict__ SU, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_sh_gate_up_silu_q8_2p_impl<2>(PG, SG, PU, SU, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m3(const int8_t* __restrict__ PG, const __half* __restrict__ SG, const int8_t* __restrict__ PU, const __half* __restrict__ SU, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_sh_gate_up_silu_q8_2p_impl<3>(PG, SG, PU, SU, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m4(const int8_t* __restrict__ PG, const __half* __restrict__ SG, const int8_t* __restrict__ PU, const __half* __restrict__ SU, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_sh_gate_up_silu_q8_2p_impl<4>(PG, SG, PU, SU, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m5(const int8_t* __restrict__ PG, const __half* __restrict__ SG, const int8_t* __restrict__ PU, const __half* __restrict__ SU, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_sh_gate_up_silu_q8_2p_impl<5>(PG, SG, PU, SU, xqSeq, xmeta, y, rows, cols); }
+extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m6(const int8_t* __restrict__ PG, const __half* __restrict__ SG, const int8_t* __restrict__ PU, const __half* __restrict__ SU, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_sh_gate_up_silu_q8_2p_impl<6>(PG, SG, PU, SU, xqSeq, xmeta, y, rows, cols); }
 
 // ---- Q5_K __dp4a GEMV (1 warp per row, 8 warps/block) ----
 template<int M>
@@ -617,6 +625,8 @@ extern "C" __global__ void q4_gemv_dp4a_q5_k_m1(const uint8_t* __restrict__ W, c
 extern "C" __global__ void q4_gemv_dp4a_q5_k_m2(const uint8_t* __restrict__ W, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long rowBytes) { q4_gemv_dp4a_q5_k_impl<2>(W, xqSeq, xmeta, y, rows, cols, rowBytes); }
 extern "C" __global__ void q4_gemv_dp4a_q5_k_m3(const uint8_t* __restrict__ W, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long rowBytes) { q4_gemv_dp4a_q5_k_impl<3>(W, xqSeq, xmeta, y, rows, cols, rowBytes); }
 extern "C" __global__ void q4_gemv_dp4a_q5_k_m4(const uint8_t* __restrict__ W, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long rowBytes) { q4_gemv_dp4a_q5_k_impl<4>(W, xqSeq, xmeta, y, rows, cols, rowBytes); }
+extern "C" __global__ void q4_gemv_dp4a_q5_k_m5(const uint8_t* __restrict__ W, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long rowBytes) { q4_gemv_dp4a_q5_k_impl<5>(W, xqSeq, xmeta, y, rows, cols, rowBytes); }
+extern "C" __global__ void q4_gemv_dp4a_q5_k_m6(const uint8_t* __restrict__ W, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long rowBytes) { q4_gemv_dp4a_q5_k_impl<6>(W, xqSeq, xmeta, y, rows, cols, rowBytes); }
 
 // ---- Q6_K 2-plane (mode 5) __dp4a GEMV for m=1..4 (unpack hoisted outside M loop!) ----
 __device__ __forceinline__ void unpack_q6_8(unsigned int l, unsigned int h, unsigned int &w0s, unsigned int &w1s)
@@ -715,6 +725,8 @@ extern "C" __global__ void q4_gemv_dp4a_q6_k_2p_m1(const uint8_t* __restrict__ Q
 extern "C" __global__ void q4_gemv_dp4a_q6_k_2p_m2(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long loRowBytes) { q4_gemv_dp4a_q6_k_2p_impl<2>(Q, SC, xqSeq, xmeta, y, rows, cols, loRowBytes); }
 extern "C" __global__ void q4_gemv_dp4a_q6_k_2p_m3(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long loRowBytes) { q4_gemv_dp4a_q6_k_2p_impl<3>(Q, SC, xqSeq, xmeta, y, rows, cols, loRowBytes); }
 extern "C" __global__ void q4_gemv_dp4a_q6_k_2p_m4(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long loRowBytes) { q4_gemv_dp4a_q6_k_2p_impl<4>(Q, SC, xqSeq, xmeta, y, rows, cols, loRowBytes); }
+extern "C" __global__ void q4_gemv_dp4a_q6_k_2p_m5(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long loRowBytes) { q4_gemv_dp4a_q6_k_2p_impl<5>(Q, SC, xqSeq, xmeta, y, rows, cols, loRowBytes); }
+extern "C" __global__ void q4_gemv_dp4a_q6_k_2p_m6(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols, long long loRowBytes) { q4_gemv_dp4a_q6_k_2p_impl<6>(Q, SC, xqSeq, xmeta, y, rows, cols, loRowBytes); }
 
 // ---- Convert Q6_K 2-plane -> Q4_0 2-plane (1 thread per 32-element block) for fast MTP Draft LM Head ----
 extern "C" __global__ void q4_q6k2p_to_q4_0_2p(
@@ -898,6 +910,8 @@ extern "C" __global__ void q4_gemv_f16_mw_m1(const __half* __restrict__ W, const
 extern "C" __global__ void q4_gemv_f16_mw_m2(const __half* __restrict__ W, const float* __restrict__ x, float* __restrict__ y, int rows, int cols) { q4_gemv_f16_mw_impl<2>(W, x, y, rows, cols); }
 extern "C" __global__ void q4_gemv_f16_mw_m3(const __half* __restrict__ W, const float* __restrict__ x, float* __restrict__ y, int rows, int cols) { q4_gemv_f16_mw_impl<3>(W, x, y, rows, cols); }
 extern "C" __global__ void q4_gemv_f16_mw_m4(const __half* __restrict__ W, const float* __restrict__ x, float* __restrict__ y, int rows, int cols) { q4_gemv_f16_mw_impl<4>(W, x, y, rows, cols); }
+extern "C" __global__ void q4_gemv_f16_mw_m5(const __half* __restrict__ W, const float* __restrict__ x, float* __restrict__ y, int rows, int cols) { q4_gemv_f16_mw_impl<5>(W, x, y, rows, cols); }
+extern "C" __global__ void q4_gemv_f16_mw_m6(const __half* __restrict__ W, const float* __restrict__ x, float* __restrict__ y, int rows, int cols) { q4_gemv_f16_mw_impl<6>(W, x, y, rows, cols); }
 
 // ---- BF16 GEMV (1 warp per row, 8 warps/block, m=1..4) ----
 extern "C" __global__ void q4_gemv_bf16(
@@ -912,7 +926,7 @@ extern "C" __global__ void q4_gemv_bf16(
     const uint4* w4 = reinterpret_cast<const uint4*>(reinterpret_cast<const uint8_t*>(W) + (long long)row * rowBytes);
     const int n8 = cols >> 3;
 
-    float acc[4] = {0.f, 0.f, 0.f, 0.f};
+    float acc[6] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     for (int j = lane; j < n8; j += 32)
     {
         uint4 u = __ldg(w4 + j);
@@ -947,9 +961,9 @@ extern "C" __global__ void q4_gemv_bf16_mw(
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const uint4* w4 = reinterpret_cast<const uint4*>(reinterpret_cast<const uint8_t*>(W) + (long long)row * rowBytes);
     const int n8 = cols >> 3;
-    __shared__ float red[4][8];
+    __shared__ float red[6][8];
 
-    float acc[4] = {0.f, 0.f, 0.f, 0.f};
+    float acc[6] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     for (int j = threadIdx.x; j < n8; j += 256)
     {
         uint4 u = __ldg(w4 + j);
@@ -993,7 +1007,7 @@ extern "C" __global__ void q4_gemv_f32(
     const float4* w4 = reinterpret_cast<const float4*>(reinterpret_cast<const uint8_t*>(W) + (long long)row * rowBytes);
     const int n4 = cols >> 2;
 
-    float acc[4] = {0.f, 0.f, 0.f, 0.f};
+    float acc[6] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     for (int j = lane; j < n4; j += 32)
     {
         float4 wv = __ldg(w4 + j);
@@ -1022,9 +1036,9 @@ extern "C" __global__ void q4_gemv_f32_mw(
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const float4* w4 = reinterpret_cast<const float4*>(reinterpret_cast<const uint8_t*>(W) + (long long)row * rowBytes);
     const int n4 = cols >> 2;
-    __shared__ float red[4][8];
+    __shared__ float red[6][8];
 
-    float acc[4] = {0.f, 0.f, 0.f, 0.f};
+    float acc[6] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     for (int j = threadIdx.x; j < n4; j += 256)
     {
         float4 wv = __ldg(w4 + j);
@@ -1125,7 +1139,7 @@ extern "C" __global__ void q4_tp2_ar_embed_hc(
     const int* __restrict__ dEpoch, int rank, int slot, int m, int hidden, int hc)
 {
     long long n = (long long)m * hidden;
-    long long bufOff = (long long)slot * 4 * hidden;
+    long long bufOff = (long long)slot * 6 * hidden;
     float* myBuf = ((rank == 0) ? hostBuf0 : hostBuf1) + bufOff;
     const float* peerBuf = ((rank == 0) ? hostBuf1 : hostBuf0) + bufOff;
     volatile int* mySeq = ((rank == 0) ? seq0 : seq1) + (long long)slot * 64;
@@ -1220,7 +1234,7 @@ extern "C" __global__ void q4_hc_grouped_rmsnorm(
             ss += v * v;
         }
         ss = blockReduceSum<8>(ss, red);
-        float inv = rsqrtf(ss / (float)n + eps);
+        float inv = 1.0f / sqrtf(ss / (float)n + eps);
         k = 0;
         for (int b = wid; b < nB; b += 8)
         {
@@ -1239,7 +1253,7 @@ extern "C" __global__ void q4_hc_grouped_rmsnorm(
             ss += v * v;
         }
         ss = blockReduceSum<8>(ss, red);
-        float inv = rsqrtf(ss / (float)n + eps);
+        float inv = 1.0f / sqrtf(ss / (float)n + eps);
         for (int b = wid; b < nB; b += 8)
         {
             int d = b * 32 + lane;
@@ -1342,6 +1356,8 @@ extern "C" __global__ void q4_hc_up_pregated_q6k_2p_m1(const uint8_t* __restrict
 extern "C" __global__ void q4_hc_up_pregated_q6k_2p_m2(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, int H, int hc, int cols) { q4_hc_up_pregated_q6k_2p_impl<2>(Q, SC, loXq, loXm, xn, mixed, H, hc, cols); }
 extern "C" __global__ void q4_hc_up_pregated_q6k_2p_m3(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, int H, int hc, int cols) { q4_hc_up_pregated_q6k_2p_impl<3>(Q, SC, loXq, loXm, xn, mixed, H, hc, cols); }
 extern "C" __global__ void q4_hc_up_pregated_q6k_2p_m4(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, int H, int hc, int cols) { q4_hc_up_pregated_q6k_2p_impl<4>(Q, SC, loXq, loXm, xn, mixed, H, hc, cols); }
+extern "C" __global__ void q4_hc_up_pregated_q6k_2p_m5(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, int H, int hc, int cols) { q4_hc_up_pregated_q6k_2p_impl<5>(Q, SC, loXq, loXm, xn, mixed, H, hc, cols); }
+extern "C" __global__ void q4_hc_up_pregated_q6k_2p_m6(const uint8_t* __restrict__ Q, const __half* __restrict__ SC, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, int H, int hc, int cols) { q4_hc_up_pregated_q6k_2p_impl<6>(Q, SC, loXq, loXm, xn, mixed, H, hc, cols); }
 
 // Scale lo_inject[m, stride] by 1/hc, apply silu to lo[0..hcLr-1], copy inject[hcLr..stride-1]
 extern "C" __global__ void q4_hc_lo_silu(
@@ -1646,7 +1662,7 @@ extern "C" __global__ void q4_tp2_ar_hc_combine_norm(
     float* red = sm + n;
     long long total = (long long)m * n;
 
-    long long bufOff = (long long)slot * 4 * n;
+    long long bufOff = (long long)slot * 6 * n;
     float* myBuf = ((rank == 0) ? hostBuf0 : hostBuf1) + bufOff;
     const float* peerBuf = ((rank == 0) ? hostBuf1 : hostBuf0) + bufOff;
     volatile int* mySeq = ((rank == 0) ? seq0 : seq1) + (long long)slot * 64;
@@ -1715,7 +1731,7 @@ extern "C" __global__ void q4_tp2_ar_hc_combine_norm_f16_m1(
     const int n8 = n >> 3;
     const int n4 = n >> 2;
 
-    long long bufOff = (long long)slot * 4 * n; // floats offset (16-byte aligned)
+    long long bufOff = (long long)slot * 6 * n; // floats offset (16-byte aligned)
     uint4* myBuf = reinterpret_cast<uint4*>(((rank == 0) ? hostBuf0 : hostBuf1) + bufOff);
     const uint4* peerBuf = reinterpret_cast<const uint4*>(((rank == 0) ? hostBuf1 : hostBuf0) + bufOff);
     volatile int* mySeq = ((rank == 0) ? seq0 : seq1) + (long long)slot * 64;
@@ -1796,7 +1812,7 @@ extern "C" __global__ void q4_tp2_ar_f16_sum(
     int m, int n)
 {
     const int total8 = (m * n) >> 3;
-    long long bufOff = (long long)slot * 4 * n;
+    long long bufOff = (long long)slot * 6 * n;
     uint4* myBuf = reinterpret_cast<uint4*>(((rank == 0) ? hostBuf0 : hostBuf1) + bufOff);
     const uint4* peerBuf = reinterpret_cast<const uint4*>(((rank == 0) ? hostBuf1 : hostBuf0) + bufOff);
     volatile int* mySeq = ((rank == 0) ? seq0 : seq1) + (long long)slot * 64;
@@ -1877,7 +1893,7 @@ extern "C" __global__ void q4_hc_combine_norm_batch(
         if (nextXn && nextNormW)
         {
             ss = blockReduceSum<8>(ss, red);
-            float inv = rsqrtf(ss / (float)n + eps);
+            float inv = 1.0f / sqrtf(ss / (float)n + eps);
             const float* wr = nextNormW + (long long)c * n;
             k = 0;
             for (int b = wid; b < nB; b += 8)
@@ -1902,7 +1918,7 @@ extern "C" __global__ void q4_hc_combine_norm_batch(
         if (nextXn && nextNormW)
         {
             ss = blockReduceSum<8>(ss, red);
-            float inv = rsqrtf(ss / (float)n + eps);
+            float inv = 1.0f / sqrtf(ss / (float)n + eps);
             const float* wr = nextNormW + (long long)c * n;
             for (int b = wid; b < nB; b += 8)
             {
@@ -2496,7 +2512,9 @@ __device__ __forceinline__ void q4_moe_pre_impl(
     __shared__ float red[M][8];
     __shared__ int qsh[8 * 32];
     __shared__ int sIsLast;
-    __shared__ int sTop[32];
+    __shared__ int sTop[48];
+    __shared__ int sIsFirst[48];
+    __shared__ int sUniqOrd[48];
 
     if ((int)blockIdx.x < nRouterBlocks)
     {
@@ -2658,29 +2676,44 @@ __device__ __forceinline__ void q4_moe_pre_impl(
     }
     if (M < 2 || uniqExp == nullptr) return;
     __syncthreads();
-    if (warp == 0)
+    const int nSlots = M * 8;
+    if (tid < nSlots)
     {
-        const int nSlots = M * 8;
-        int e = (lane < nSlots) ? sTop[lane] : -1;
-        bool isFirst = (lane < nSlots);
-        for (int j = 0; j < lane; j++)
-            if (sTop[j] == e) isFirst = false;
-        unsigned int firstMask = __ballot_sync(0xffffffffu, isFirst);
-        int nUniq = __popc(firstMask);
-        if (lane == 0) *dNumUniq = nUniq;
-        if (isFirst)
+        int e = sTop[tid];
+        int first = 1;
+        for (int j = 0; j < tid; j++)
+            if (sTop[j] == e) { first = 0; break; }
+        sIsFirst[tid] = first;
+    }
+    __syncthreads();
+    if (tid == 0)
+    {
+        int u = 0;
+        for (int i = 0; i < nSlots; i++)
         {
-            int u = __popc(firstMask & ((1u << lane) - 1u));
+            sUniqOrd[i] = u;
+            u += sIsFirst[i];
+        }
+        *dNumUniq = u;
+    }
+    __syncthreads();
+    if (tid < nSlots)
+    {
+        int nUniq = *dNumUniq;
+        if (sIsFirst[tid])
+        {
+            int u = sUniqOrd[tid];
+            int e = sTop[tid];
             uniqExp[u] = e;
             int cnt = 0;
-            for (int j = lane; j < nSlots; j++)
-                if (sTop[j] == e) uniqSlots[u * 4 + cnt++] = j;
+            for (int j = tid; j < nSlots; j++)
+                if (sTop[j] == e) uniqSlots[u * 6 + cnt++] = j;
             uniqCnt[u] = cnt;
         }
-        if (lane >= nUniq && lane < nSlots)
+        if (tid >= nUniq)
         {
-            uniqExp[lane] = -1;
-            uniqCnt[lane] = 0;
+            uniqExp[tid] = -1;
+            uniqCnt[tid] = 0;
         }
     }
 }
@@ -2695,9 +2728,11 @@ extern "C" __global__ void __launch_bounds__(256) q4_moe_pre_m1(Q4_MOE_PRE_ARGS)
 extern "C" __global__ void __launch_bounds__(256) q4_moe_pre_m2(Q4_MOE_PRE_ARGS) { q4_moe_pre_impl<2>(Q4_MOE_PRE_PASS); }
 extern "C" __global__ void __launch_bounds__(256) q4_moe_pre_m3(Q4_MOE_PRE_ARGS) { q4_moe_pre_impl<3>(Q4_MOE_PRE_PASS); }
 extern "C" __global__ void __launch_bounds__(256) q4_moe_pre_m4(Q4_MOE_PRE_ARGS) { q4_moe_pre_impl<4>(Q4_MOE_PRE_PASS); }
+extern "C" __global__ void __launch_bounds__(256) q4_moe_pre_m5(Q4_MOE_PRE_ARGS) { q4_moe_pre_impl<5>(Q4_MOE_PRE_PASS); }
+extern "C" __global__ void __launch_bounds__(256) q4_moe_pre_m6(Q4_MOE_PRE_ARGS) { q4_moe_pre_impl<6>(Q4_MOE_PRE_PASS); }
 
-// Deduplicate topIdx[0 .. m*8-1] (m <= 4, nSlots <= 32) into unique experts for weight reuse!
-// Grid = 1, Block = 32 (single warp).
+// Deduplicate topIdx[0 .. m*8-1] (m <= 6, nSlots <= 48) into unique experts for weight reuse!
+// Grid = 1, Block = 64.
 extern "C" __global__ void q4_moe_dedup_slots(
     const int* __restrict__ topIdx,
     int* __restrict__ uniqExp,
@@ -2706,33 +2741,50 @@ extern "C" __global__ void q4_moe_dedup_slots(
     int* __restrict__ dNumUniq,
     int nSlots)
 {
-    __shared__ int sE[32];
-    int lane = threadIdx.x;
-    int e = (lane < nSlots) ? topIdx[lane] : -1;
-    sE[lane] = e;
-    __syncwarp();
-
-    bool isFirst = (lane < nSlots);
-    for (int j = 0; j < lane; j++)
-        if (sE[j] == e) isFirst = false;
-
-    unsigned int firstMask = __ballot_sync(0xffffffffu, isFirst);
-    int nUniq = __popc(firstMask);
-    if (lane == 0) *dNumUniq = nUniq;
-
-    if (isFirst)
+    __shared__ int sE[48];
+    __shared__ int sFirst[48];
+    __shared__ int sOrd[48];
+    int tid = threadIdx.x;
+    if (tid < nSlots) sE[tid] = topIdx[tid];
+    __syncthreads();
+    if (tid < nSlots)
     {
-        int u = __popc(firstMask & ((1u << lane) - 1u));
-        uniqExp[u] = e;
-        int cnt = 0;
-        for (int j = lane; j < nSlots; j++)
-            if (sE[j] == e) uniqSlots[u * 4 + cnt++] = j;
-        uniqCnt[u] = cnt;
+        int e = sE[tid];
+        int first = 1;
+        for (int j = 0; j < tid; j++)
+            if (sE[j] == e) { first = 0; break; }
+        sFirst[tid] = first;
     }
-    if (lane >= nUniq && lane < nSlots)
+    __syncthreads();
+    if (tid == 0)
     {
-        uniqExp[lane] = -1;
-        uniqCnt[lane] = 0;
+        int u = 0;
+        for (int i = 0; i < nSlots; i++)
+        {
+            sOrd[i] = u;
+            u += sFirst[i];
+        }
+        *dNumUniq = u;
+    }
+    __syncthreads();
+    if (tid < nSlots)
+    {
+        int nUniq = *dNumUniq;
+        if (sFirst[tid])
+        {
+            int u = sOrd[tid];
+            int e = sE[tid];
+            uniqExp[u] = e;
+            int cnt = 0;
+            for (int j = tid; j < nSlots; j++)
+                if (sE[j] == e) uniqSlots[u * 6 + cnt++] = j;
+            uniqCnt[u] = cnt;
+        }
+        if (tid >= nUniq)
+        {
+            uniqExp[tid] = -1;
+            uniqCnt[tid] = 0;
+        }
     }
 }
 
@@ -2967,7 +3019,7 @@ __device__ __forceinline__ void q4_moe_gate_up_dedup_cnt(
     #pragma unroll
     for (int j = 0; j < CNT; j++)
     {
-        int sl = uniqSlots[u * 4 + j];
+        int sl = uniqSlots[u * 6 + j];
         slots[j] = sl;
         toks[j] = sl >> 3;
     }
@@ -3067,7 +3119,9 @@ extern "C" __global__ void q4_moe_gate_up_dedup(
     if (cnt == 1) q4_moe_gate_up_dedup_cnt<1>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, cols, qtype, lane);
     else if (cnt == 2) q4_moe_gate_up_dedup_cnt<2>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, cols, qtype, lane);
     else if (cnt == 3) q4_moe_gate_up_dedup_cnt<3>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, cols, qtype, lane);
-    else q4_moe_gate_up_dedup_cnt<4>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, cols, qtype, lane);
+    else if (cnt == 4) q4_moe_gate_up_dedup_cnt<4>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, cols, qtype, lane);
+    else if (cnt == 5) q4_moe_gate_up_dedup_cnt<5>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, cols, qtype, lane);
+    else q4_moe_gate_up_dedup_cnt<6>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, cols, qtype, lane);
 }
 
 // IQ4_XS dedup gate/up with compile-time NSB: all weight loads of a row issued up front, then reused by CNT tokens.
@@ -3094,7 +3148,7 @@ __device__ __forceinline__ void q4_moe_gate_up_dedup_iq4_cnt(
     #pragma unroll
     for (int j = 0; j < CNT; j++)
     {
-        int sl = uniqSlots[u * 4 + j];
+        int sl = uniqSlots[u * 6 + j];
         slots[j] = sl;
         toks[j] = sl >> 3;
     }
@@ -3169,7 +3223,9 @@ extern "C" __global__ void __launch_bounds__(256) q4_moe_gate_up_dedup_iq4_c2048
     if (cnt == 1) q4_moe_gate_up_dedup_iq4_cnt<8, 1>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, lane);
     else if (cnt == 2) q4_moe_gate_up_dedup_iq4_cnt<8, 2>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, lane);
     else if (cnt == 3) q4_moe_gate_up_dedup_iq4_cnt<8, 3>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, lane);
-    else q4_moe_gate_up_dedup_iq4_cnt<8, 4>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, lane);
+    else if (cnt == 4) q4_moe_gate_up_dedup_iq4_cnt<8, 4>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, lane);
+    else if (cnt == 5) q4_moe_gate_up_dedup_iq4_cnt<8, 5>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, lane);
+    else q4_moe_gate_up_dedup_iq4_cnt<8, 6>(gr, ur, iq4_lut, xqSeq, xmeta, uniqSlots, moeHidden, u, row, rows, lane);
 }
 
 // Decode (m=1) MoE Down + weighted sum across k=0..7 + add shared expert gated output (zero inner shuffles):
@@ -3245,8 +3301,8 @@ __device__ __forceinline__ void q4_moe_down_dedup_add_sh_impl(
     float* __restrict__ projOut,
     int rows, int cols, long long rowBytes, long long expBytes, int qtype)
 {
-    __shared__ int sUniqExp[32], sUniqCnt[32], sUniqSlots[128], sNUniq;
-    __shared__ float sTopW[32], sShG[4];
+    __shared__ int sUniqExp[48], sUniqCnt[48], sUniqSlots[288], sNUniq;
+    __shared__ float sTopW[48], sShG[6];
     int tid = threadIdx.x;
     if (tid == 0) sNUniq = *dNumUniq;
     if (tid < M * 8)
@@ -3255,7 +3311,7 @@ __device__ __forceinline__ void q4_moe_down_dedup_add_sh_impl(
         sUniqCnt[tid] = uniqCnt[tid];
         sTopW[tid] = topW[tid];
     }
-    if (tid < M * 32) sUniqSlots[tid] = uniqSlots[tid];
+    for (int i = tid; i < M * 48; i += 256) sUniqSlots[i] = uniqSlots[i];
     if (tid < M) sShG[tid] = sigmoidF(shGateLogit[tid]);
     __syncthreads();
 
@@ -3269,7 +3325,7 @@ __device__ __forceinline__ void q4_moe_down_dedup_add_sh_impl(
     const int xStride = nB * 4;
     const int b = (lane >> 2);
 
-    float tot0 = 0.0f, tot1 = 0.0f, tot2 = 0.0f, tot3 = 0.0f;
+    float tot0 = 0.0f, tot1 = 0.0f, tot2 = 0.0f, tot3 = 0.0f, tot4 = 0.0f, tot5 = 0.0f;
     for (int u = 0; u < nUniq; u++)
     {
         int e = sUniqExp[u];
@@ -3285,7 +3341,7 @@ __device__ __forceinline__ void q4_moe_down_dedup_add_sh_impl(
 
             for (int j = 0; j < cnt; j++)
             {
-                int slot = sUniqSlots[u * 4 + j];
+                int slot = sUniqSlots[u * 6 + j];
                 int t = slot >> 3;
                 float wt = sTopW[slot];
                 uint2 hq = __ldg(hqSeq + slot * xStride + sb * 32 + lane);
@@ -3296,7 +3352,9 @@ __device__ __forceinline__ void q4_moe_down_dedup_add_sh_impl(
                 if (t == 0) tot0 += acc;
                 else if (t == 1) tot1 += acc;
                 else if (M > 2 && t == 2) tot2 += acc;
-                else if (M > 3) tot3 += acc;
+                else if (M > 3 && t == 3) tot3 += acc;
+                else if (M > 4 && t == 4) tot4 += acc;
+                else if (M > 5) tot5 += acc;
             }
         }
     }
@@ -3314,6 +3372,16 @@ __device__ __forceinline__ void q4_moe_down_dedup_add_sh_impl(
     {
         float r3 = warp_sum(tot3);
         if (lane == 0) projOut[3LL * rows + row] = r3 + sShG[3] * shOut[3LL * rows + row];
+    }
+    if (M > 4)
+    {
+        float r4 = warp_sum(tot4);
+        if (lane == 0) projOut[4LL * rows + row] = r4 + sShG[4] * shOut[4LL * rows + row];
+    }
+    if (M > 5)
+    {
+        float r5 = warp_sum(tot5);
+        if (lane == 0) projOut[5LL * rows + row] = r5 + sShG[5] * shOut[5LL * rows + row];
     }
 }
 
@@ -3334,8 +3402,8 @@ __device__ __forceinline__ void q4_moe_down_dedup_q4k_c256_impl(
     float* __restrict__ projOut,
     int rows, long long rowBytes, long long expBytes)
 {
-    __shared__ int sUniqExp[32], sUniqCnt[32], sUniqSlots[128], sNUniq;
-    __shared__ float sTopW[32], sShG[4];
+    __shared__ int sUniqExp[48], sUniqCnt[48], sUniqSlots[288], sNUniq;
+    __shared__ float sTopW[48], sShG[6];
     int tid = threadIdx.x;
     if (tid == 0) sNUniq = *dNumUniq;
     if (tid < M * 8)
@@ -3344,7 +3412,7 @@ __device__ __forceinline__ void q4_moe_down_dedup_q4k_c256_impl(
         sUniqCnt[tid] = uniqCnt[tid];
         sTopW[tid] = topW[tid];
     }
-    if (tid < M * 32) sUniqSlots[tid] = uniqSlots[tid];
+    for (int i = tid; i < M * 48; i += 256) sUniqSlots[i] = uniqSlots[i];
     if (tid < M) sShG[tid] = sigmoidF(shGateLogit[tid]);
     __syncthreads();
 
@@ -3359,7 +3427,7 @@ __device__ __forceinline__ void q4_moe_down_dedup_q4k_c256_impl(
     const int qoff = 16 + (sub >> 1) * 32 + posB;
     const uint8_t* wRow = downW + (long long)row * rowBytes;
 
-    float tot0 = 0.0f, tot1 = 0.0f, tot2 = 0.0f, tot3 = 0.0f;
+    float tot0 = 0.0f, tot1 = 0.0f, tot2 = 0.0f, tot3 = 0.0f, tot4 = 0.0f, tot5 = 0.0f;
     for (int u0 = 0; u0 < nUniq; u0 += Q4_DD_CHUNK)
     {
         uint4 hdr[Q4_DD_CHUNK];
@@ -3383,7 +3451,7 @@ __device__ __forceinline__ void q4_moe_down_dedup_q4k_c256_impl(
             const int cnt = sUniqCnt[u];
             for (int c = 0; c < cnt; c++)
             {
-                int slot = sUniqSlots[u * 4 + c];
+                int slot = sUniqSlots[u * 6 + c];
                 int t = slot >> 3;
                 float wt = sTopW[slot];
                 uint2 hq = __ldg(hqSeq + slot * 32 + lane);
@@ -3394,7 +3462,9 @@ __device__ __forceinline__ void q4_moe_down_dedup_q4k_c256_impl(
                 if (t == 0) tot0 += acc;
                 else if (t == 1) tot1 += acc;
                 else if (M > 2 && t == 2) tot2 += acc;
-                else if (M > 3) tot3 += acc;
+                else if (M > 3 && t == 3) tot3 += acc;
+                else if (M > 4 && t == 4) tot4 += acc;
+                else if (M > 5) tot5 += acc;
             }
         }
     }
@@ -3413,6 +3483,16 @@ __device__ __forceinline__ void q4_moe_down_dedup_q4k_c256_impl(
         float r3 = warp_sum(tot3);
         if (lane == 0) projOut[3LL * rows + row] = r3 + sShG[3] * shOut[3LL * rows + row];
     }
+    if (M > 4)
+    {
+        float r4 = warp_sum(tot4);
+        if (lane == 0) projOut[4LL * rows + row] = r4 + sShG[4] * shOut[4LL * rows + row];
+    }
+    if (M > 5)
+    {
+        float r5 = warp_sum(tot5);
+        if (lane == 0) projOut[5LL * rows + row] = r5 + sShG[5] * shOut[5LL * rows + row];
+    }
 }
 
 #define Q4_MOE_DDQ4K_ARGS const uint8_t* __restrict__ downW, const uint2* __restrict__ hqSeq, const float2* __restrict__ hmeta, \
@@ -3423,10 +3503,14 @@ __device__ __forceinline__ void q4_moe_down_dedup_q4k_c256_impl(
 extern "C" __global__ void __launch_bounds__(256) q4_moe_down_dedup_q4k_c256_m2(Q4_MOE_DDQ4K_ARGS) { q4_moe_down_dedup_q4k_c256_impl<2>(Q4_MOE_DDQ4K_PASS); }
 extern "C" __global__ void __launch_bounds__(256) q4_moe_down_dedup_q4k_c256_m3(Q4_MOE_DDQ4K_ARGS) { q4_moe_down_dedup_q4k_c256_impl<3>(Q4_MOE_DDQ4K_PASS); }
 extern "C" __global__ void __launch_bounds__(256) q4_moe_down_dedup_q4k_c256_m4(Q4_MOE_DDQ4K_ARGS) { q4_moe_down_dedup_q4k_c256_impl<4>(Q4_MOE_DDQ4K_PASS); }
+extern "C" __global__ void __launch_bounds__(256) q4_moe_down_dedup_q4k_c256_m5(Q4_MOE_DDQ4K_ARGS) { q4_moe_down_dedup_q4k_c256_impl<5>(Q4_MOE_DDQ4K_PASS); }
+extern "C" __global__ void __launch_bounds__(256) q4_moe_down_dedup_q4k_c256_m6(Q4_MOE_DDQ4K_ARGS) { q4_moe_down_dedup_q4k_c256_impl<6>(Q4_MOE_DDQ4K_PASS); }
 
 extern "C" __global__ void q4_moe_down_dedup_add_sh_m2(const uint8_t* __restrict__ downW, const uint2* __restrict__ hqSeq, const float2* __restrict__ hmeta, const int* __restrict__ uniqExp, const int* __restrict__ uniqCnt, const int* __restrict__ uniqSlots, const int* __restrict__ dNumUniq, const float* __restrict__ topW, const float* __restrict__ shOut, const float* __restrict__ shGateLogit, float* __restrict__ projOut, int rows, int cols, long long rowBytes, long long expBytes, int qtype) { q4_moe_down_dedup_add_sh_impl<2>(downW, hqSeq, hmeta, uniqExp, uniqCnt, uniqSlots, dNumUniq, topW, shOut, shGateLogit, projOut, rows, cols, rowBytes, expBytes, qtype); }
 extern "C" __global__ void q4_moe_down_dedup_add_sh_m3(const uint8_t* __restrict__ downW, const uint2* __restrict__ hqSeq, const float2* __restrict__ hmeta, const int* __restrict__ uniqExp, const int* __restrict__ uniqCnt, const int* __restrict__ uniqSlots, const int* __restrict__ dNumUniq, const float* __restrict__ topW, const float* __restrict__ shOut, const float* __restrict__ shGateLogit, float* __restrict__ projOut, int rows, int cols, long long rowBytes, long long expBytes, int qtype) { q4_moe_down_dedup_add_sh_impl<3>(downW, hqSeq, hmeta, uniqExp, uniqCnt, uniqSlots, dNumUniq, topW, shOut, shGateLogit, projOut, rows, cols, rowBytes, expBytes, qtype); }
 extern "C" __global__ void q4_moe_down_dedup_add_sh_m4(const uint8_t* __restrict__ downW, const uint2* __restrict__ hqSeq, const float2* __restrict__ hmeta, const int* __restrict__ uniqExp, const int* __restrict__ uniqCnt, const int* __restrict__ uniqSlots, const int* __restrict__ dNumUniq, const float* __restrict__ topW, const float* __restrict__ shOut, const float* __restrict__ shGateLogit, float* __restrict__ projOut, int rows, int cols, long long rowBytes, long long expBytes, int qtype) { q4_moe_down_dedup_add_sh_impl<4>(downW, hqSeq, hmeta, uniqExp, uniqCnt, uniqSlots, dNumUniq, topW, shOut, shGateLogit, projOut, rows, cols, rowBytes, expBytes, qtype); }
+extern "C" __global__ void q4_moe_down_dedup_add_sh_m5(const uint8_t* __restrict__ downW, const uint2* __restrict__ hqSeq, const float2* __restrict__ hmeta, const int* __restrict__ uniqExp, const int* __restrict__ uniqCnt, const int* __restrict__ uniqSlots, const int* __restrict__ dNumUniq, const float* __restrict__ topW, const float* __restrict__ shOut, const float* __restrict__ shGateLogit, float* __restrict__ projOut, int rows, int cols, long long rowBytes, long long expBytes, int qtype) { q4_moe_down_dedup_add_sh_impl<5>(downW, hqSeq, hmeta, uniqExp, uniqCnt, uniqSlots, dNumUniq, topW, shOut, shGateLogit, projOut, rows, cols, rowBytes, expBytes, qtype); }
+extern "C" __global__ void q4_moe_down_dedup_add_sh_m6(const uint8_t* __restrict__ downW, const uint2* __restrict__ hqSeq, const float2* __restrict__ hmeta, const int* __restrict__ uniqExp, const int* __restrict__ uniqCnt, const int* __restrict__ uniqSlots, const int* __restrict__ dNumUniq, const float* __restrict__ topW, const float* __restrict__ shOut, const float* __restrict__ shGateLogit, float* __restrict__ projOut, int rows, int cols, long long rowBytes, long long expBytes, int qtype) { q4_moe_down_dedup_add_sh_impl<6>(downW, hqSeq, hmeta, uniqExp, uniqCnt, uniqSlots, dNumUniq, topW, shOut, shGateLogit, projOut, rows, cols, rowBytes, expBytes, qtype); }
 
 // ---- Shared expert helper: silu(gate[i]) * up[i] ----
 extern "C" __global__ void q4_silu_mul(const float* __restrict__ gate, const float* __restrict__ up,

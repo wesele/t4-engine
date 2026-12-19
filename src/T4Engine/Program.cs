@@ -952,7 +952,7 @@ extern ""C"" __global__ void p2p_ar(
                     {
                         if (useMtp && gen.Count + 1 < maxTokens && engine.Pos + 4 <= engine.MaxSeq)
                         {
-                            int maxDraft = Math.Min(3, maxTokens - gen.Count - 1);
+                            int maxDraft = Math.Min(5, maxTokens - gen.Count - 1);
                             var res = mtp!.SpeculativeStepGreedy(cur, maxDraft, cfg.Eos, endOfTextId);
                             mtpSteps++;
                             mtpDrafts += mtp.LastDraftCount;
