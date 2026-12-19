@@ -20,7 +20,14 @@ set "T4_PLE_MMAP="
 set "T4_Q4_PROF="
 set "T4_MTP_PROF="
 
-set "T4_EXE=%~dp0src\T4Engine\bin\Release\net10.0\t4engine.exe"
-set "T4_MODEL=C:\models\qwen4\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+if not defined T4_EXE (
+  if exist "%~dp0t4engine.exe" (
+    set "T4_EXE=%~dp0t4engine.exe"
+  ) else (
+    set "T4_EXE=%~dp0src\T4Engine\bin\Release\net10.0\t4engine.exe"
+  )
+)
+if not defined T4_MODEL set "T4_MODEL=C:\models\qwen4\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+if not defined T4_PORT set "T4_PORT=80"
 
-"%T4_EXE%" serve "%T4_MODEL%" --host 0.0.0.0 --port 80 --tp 2 --max-seq 307200 --prefill-chunk 2048 %*
+"%T4_EXE%" serve "%T4_MODEL%" --host 0.0.0.0 --port %T4_PORT% --tp 2 --max-seq 307200 --prefill-chunk 2048 %*
