@@ -1541,7 +1541,7 @@ public sealed class GpuKernels
 
     public void Q4HcLoSiluQ8(IntPtr loInject, IntPtr xqSeq, IntPtr xmeta, IntPtr injectOut, int m, int hcLr, int hc, int stride)
     {
-        Cuda.Launch(_q4HcLoSiluQ8, m, 1, 1, 256,
+        Cuda.Launch(_q4HcLoSiluQ8, m, 1, 1, 64,
             new KArg[] { loInject, xqSeq, xmeta, injectOut, m, hcLr, hc, stride });
     }
 
@@ -1566,7 +1566,7 @@ public sealed class GpuKernels
         {
             if (mixedXq != IntPtr.Zero && (H & 31) == 0)
             {
-                Cuda.Launch(_q4HcUpPreGatedI8[m - 1], (H + 31) / 32, 1, 1, 512,
+                Cuda.Launch(_q4HcUpPreGatedI8[m - 1], (H + 31) / 32, 1, 1, 256,
                     new KArg[] { hcUp.HcUpI8Q, hcUp.HcUpI8SC, loXq, loXm, xn, mixed, mixedXq, mixedXm, H });
             }
             else

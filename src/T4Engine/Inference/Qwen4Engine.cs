@@ -530,7 +530,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     }
 
     static readonly bool _hcUpI8 = Environment.GetEnvironmentVariable("T4_HC_UP_I8") != "0";
-    static readonly bool _hcFuseDown = Environment.GetEnvironmentVariable("T4_HC_FUSE_DOWN") != "0";
+    static readonly bool _hcFuseDown = Environment.GetEnvironmentVariable("T4_HC_FUSE_DOWN") == "1";
     static readonly bool _draftFuseArgmax = Environment.GetEnvironmentVariable("T4_DRAFT_FUSE_ARGMAX") != "0";
 
     void MaybeRepackHcUpI8(TensorView tv)

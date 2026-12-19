@@ -1392,8 +1392,8 @@ extern "C" __global__ void q4_hc_grouped_rmsnorm(
     }
 }
 
-// Fused scale (1/hc) + silu(0..255) + Q8_1 quantize + inject(256..256+hc-1) for hcLr == 256
-// Grid = m, Block = 256 (8 warps = 8 Q8_1 blocks of 32).
+// Fused scale (1/hc) + silu(0..255) + register-only float4 sub-warp Q8_1 quantize + inject(256..256+hc-1) for hcLr == 256
+// Grid = m, Block = 64 (8 sub-warps of 8 threads = 8 Q8_1 blocks of 32, float4 loads, ZERO shared memory!).
 extern "C" __global__ void q4_hc_lo_silu_q8(
     const float* __restrict__ loInject,
     uint2* __restrict__ xqSeq,
@@ -1403,15 +1403,15 @@ extern "C" __global__ void q4_hc_lo_silu_q8(
 {
     int t = blockIdx.x;
     if (t >= m) return;
-    int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    __shared__ int qsh[256];
-
+    int tid = threadIdx.x; // 0..63 -> 64 float4 = 256 floats
     float invHc = 1.0f / (float)hc;
-    float xv = siluF(loInject[(long long)t * stride + threadIdx.x] * invHc);
-    quantize_warp_q8_1(xv, t * 8 + wid, lane, wid, qsh, xqSeq, xmeta);
+    const float* row = loInject + (long long)t * stride;
+    float4 v = *reinterpret_cast<const float4*>(row + tid * 4);
+    float4 xv = make_float4(siluF(v.x * invHc), siluF(v.y * invHc), siluF(v.z * invHc), siluF(v.w * invHc));
+    quantize_subwarp8_q8_1(xv, t * 8 + (tid >> 3), tid & 7, xqSeq, xmeta);
 
-    if (injectOut && threadIdx.x < hc)
-        injectOut[(long long)t * hc + threadIdx.x] = loInject[(long long)t * stride + hcLr + threadIdx.x] * invHc;
+    if (injectOut && tid < hc)
+        injectOut[(long long)t * hc + tid] = row[hcLr + tid] * invHc;
 }
 
 // Fused 1-row/block Q8_0 2-plane hcDown (cols >= 4096, hcLr == 256) + ticket-tail scale/SiLU/Q8_1 + injectOut
@@ -1745,7 +1745,7 @@ extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_fast_m5(c
 extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_fast_m6(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, int H) { q4_hc_up_pregated_i8_fast_impl<6>(Q4, SC2, loXq, loXm, xn, mixed, H); }
 
 // Variant 1B: Lossless INT8 Interleaved hcUp + PreGated + Fused _mixed Q8_1 Quantization (for Attn & Head layers!)
-// Grid = H / 32 (64 blocks), Block = 512 (16 warps, 2 d-coords/warp -> 2x warps/SM & zero register bloat from sXq4!).
+// Grid = H / 32 (64 blocks), Block = 256 (8 warps, 4 d-coords/warp with software-pipelined prefetch & cached x0/x1).
 template<int M>
 __device__ __forceinline__ void q4_hc_up_pregated_i8_impl(
     const uint4* __restrict__ Q4,
@@ -1766,14 +1766,14 @@ __device__ __forceinline__ void q4_hc_up_pregated_i8_impl(
     __shared__ float sDx[M][8];
     __shared__ float sXn[M][4][32];
     __shared__ float sMixed[M][32];
-    __shared__ int sQsh[M * 32];
+    __shared__ int sQsh[256];
 
     const uint4* loXq4 = reinterpret_cast<const uint4*>(loXq);
     if (threadIdx.x < M * 16)
         sXq4[threadIdx.x >> 4][threadIdx.x & 15] = loXq4[threadIdx.x];
     if (threadIdx.x < M * 8)
         sDx[threadIdx.x >> 3][threadIdx.x & 7] = loXm[threadIdx.x].x;
-    for (int idx = threadIdx.x; idx < M * 128; idx += 512)
+    for (int idx = threadIdx.x; idx < M * 128; idx += 256)
     {
         int dLoc = idx & 31;
         int row = idx >> 5;
@@ -1782,76 +1782,68 @@ __device__ __forceinline__ void q4_hc_up_pregated_i8_impl(
     }
     __syncthreads();
 
-    int d0 = dBase + warp * 2;
+    uint4 x0Arr[M], x1Arr[M];
+    float dxArr[M];
+    #pragma unroll
+    for (int t = 0; t < M; t++)
+    {
+        x0Arr[t] = sXq4[t][2 * b];
+        x1Arr[t] = sXq4[t][2 * b + 1];
+        dxArr[t] = sDx[t][b];
+    }
+
+    int d0 = dBase + warp * 4;
     if (d0 < H)
     {
-        // Prefetch both d0 and d0+1 weights in parallel to maximize GDDR6 MLP!
-        uint4 w0a = __ldg(Q4 + ((long long)d0 * 2 + 0) * 32 + lane);
-        uint4 w1a = __ldg(Q4 + ((long long)d0 * 2 + 1) * 32 + lane);
-        __half2 sca = __ldg(SC2 + (long long)d0 * 32 + lane);
-        bool has1 = (d0 + 1 < H);
-        uint4 w0b = has1 ? __ldg(Q4 + ((long long)(d0 + 1) * 2 + 0) * 32 + lane) : make_uint4(0, 0, 0, 0);
-        uint4 w1b = has1 ? __ldg(Q4 + ((long long)(d0 + 1) * 2 + 1) * 32 + lane) : make_uint4(0, 0, 0, 0);
-        __half2 scb = has1 ? __ldg(SC2 + (long long)(d0 + 1) * 32 + lane) : __floats2half2_rn(0.f, 0.f);
-
-        float2 dsa = __half22float2(sca);
-        float2 dsb = __half22float2(scb);
-        int dLoc0 = warp * 2;
-        int dLoc1 = dLoc0 + 1;
+        uint4 w0 = __ldg(Q4 + ((long long)d0 * 2 + 0) * 32 + lane);
+        uint4 w1 = __ldg(Q4 + ((long long)d0 * 2 + 1) * 32 + lane);
+        __half2 sc2 = __ldg(SC2 + (long long)d0 * 32 + lane);
 
         #pragma unroll
-        for (int t = 0; t < M; t++)
+        for (int k = 0; k < 4; k++)
         {
-            uint4 x0 = sXq4[t][2 * b];
-            uint4 x1 = sXq4[t][2 * b + 1];
-            float dx = sDx[t][b];
-
-            int s0a = __dp4a((int)w0a.x, (int)x0.x, 0);
-            s0a = __dp4a((int)w0a.y, (int)x0.y, s0a);
-            s0a = __dp4a((int)w0a.z, (int)x0.z, s0a);
-            s0a = __dp4a((int)w0a.w, (int)x0.w, s0a);
-            int s1a = __dp4a((int)w1a.x, (int)x1.x, 0);
-            s1a = __dp4a((int)w1a.y, (int)x1.y, s1a);
-            s1a = __dp4a((int)w1a.z, (int)x1.z, s1a);
-            s1a = __dp4a((int)w1a.w, (int)x1.w, s1a);
-            float accA = dx * (dsa.x * (float)s0a + dsa.y * (float)s1a);
-            accA += __shfl_xor_sync(0xffffffffu, accA, 4);
-            accA += __shfl_xor_sync(0xffffffffu, accA, 2);
-            accA += __shfl_xor_sync(0xffffffffu, accA, 1);
-            float termA = sXn[t][c][dLoc0] * sigmoidF(accA);
-            termA += __shfl_down_sync(0xffffffffu, termA, 16);
-            termA += __shfl_down_sync(0xffffffffu, termA, 8);
-            if (lane == 0)
+            int d = d0 + k;
+            int dLoc = warp * 4 + k;
+            uint4 nw0, nw1;
+            __half2 nsc2;
+            if (k + 1 < 4 && d + 1 < H)
             {
-                float mv = termA * 0.25f;
-                mixed[(long long)t * H + d0] = mv;
-                sMixed[t][dLoc0] = mv;
+                nw0 = __ldg(Q4 + ((long long)(d + 1) * 2 + 0) * 32 + lane);
+                nw1 = __ldg(Q4 + ((long long)(d + 1) * 2 + 1) * 32 + lane);
+                nsc2 = __ldg(SC2 + (long long)(d + 1) * 32 + lane);
             }
 
-            if (has1)
+            if (d < H)
             {
-                int s0b = __dp4a((int)w0b.x, (int)x0.x, 0);
-                s0b = __dp4a((int)w0b.y, (int)x0.y, s0b);
-                s0b = __dp4a((int)w0b.z, (int)x0.z, s0b);
-                s0b = __dp4a((int)w0b.w, (int)x0.w, s0b);
-                int s1b = __dp4a((int)w1b.x, (int)x1.x, 0);
-                s1b = __dp4a((int)w1b.y, (int)x1.y, s1b);
-                s1b = __dp4a((int)w1b.z, (int)x1.z, s1b);
-                s1b = __dp4a((int)w1b.w, (int)x1.w, s1b);
-                float accB = dx * (dsb.x * (float)s0b + dsb.y * (float)s1b);
-                accB += __shfl_xor_sync(0xffffffffu, accB, 4);
-                accB += __shfl_xor_sync(0xffffffffu, accB, 2);
-                accB += __shfl_xor_sync(0xffffffffu, accB, 1);
-                float termB = sXn[t][c][dLoc1] * sigmoidF(accB);
-                termB += __shfl_down_sync(0xffffffffu, termB, 16);
-                termB += __shfl_down_sync(0xffffffffu, termB, 8);
-                if (lane == 0)
+                float2 ds = __half22float2(sc2);
+                #pragma unroll
+                for (int t = 0; t < M; t++)
                 {
-                    float mv = termB * 0.25f;
-                    mixed[(long long)t * H + d0 + 1] = mv;
-                    sMixed[t][dLoc1] = mv;
+                    int s0 = __dp4a((int)w0.x, (int)x0Arr[t].x, 0);
+                    s0 = __dp4a((int)w0.y, (int)x0Arr[t].y, s0);
+                    s0 = __dp4a((int)w0.z, (int)x0Arr[t].z, s0);
+                    s0 = __dp4a((int)w0.w, (int)x0Arr[t].w, s0);
+                    int s1 = __dp4a((int)w1.x, (int)x1Arr[t].x, 0);
+                    s1 = __dp4a((int)w1.y, (int)x1Arr[t].y, s1);
+                    s1 = __dp4a((int)w1.z, (int)x1Arr[t].z, s1);
+                    s1 = __dp4a((int)w1.w, (int)x1Arr[t].w, s1);
+                    float acc = dxArr[t] * (ds.x * (float)s0 + ds.y * (float)s1);
+                    acc += __shfl_xor_sync(0xffffffffu, acc, 4);
+                    acc += __shfl_xor_sync(0xffffffffu, acc, 2);
+                    acc += __shfl_xor_sync(0xffffffffu, acc, 1);
+
+                    float term = sXn[t][c][dLoc] * sigmoidF(acc);
+                    term += __shfl_down_sync(0xffffffffu, term, 16);
+                    term += __shfl_down_sync(0xffffffffu, term, 8);
+                    if (lane == 0)
+                    {
+                        float mv = term * 0.25f;
+                        mixed[(long long)t * H + d] = mv;
+                        sMixed[t][dLoc] = mv;
+                    }
                 }
             }
+            if (k + 1 < 4) { w0 = nw0; w1 = nw1; sc2 = nsc2; }
         }
     }
 
@@ -1863,12 +1855,12 @@ __device__ __forceinline__ void q4_hc_up_pregated_i8_impl(
     }
 }
 
-extern "C" __global__ void __launch_bounds__(512) q4_hc_up_pregated_i8_m1(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<1>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
-extern "C" __global__ void __launch_bounds__(512) q4_hc_up_pregated_i8_m2(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<2>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
-extern "C" __global__ void __launch_bounds__(512) q4_hc_up_pregated_i8_m3(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<3>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
-extern "C" __global__ void __launch_bounds__(512) q4_hc_up_pregated_i8_m4(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<4>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
-extern "C" __global__ void __launch_bounds__(512) q4_hc_up_pregated_i8_m5(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<5>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
-extern "C" __global__ void __launch_bounds__(512) q4_hc_up_pregated_i8_m6(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<6>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
+extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_m1(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<1>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
+extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_m2(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<2>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
+extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_m3(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<3>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
+extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_m4(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<4>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
+extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_m5(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<5>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
+extern "C" __global__ void __launch_bounds__(256) q4_hc_up_pregated_i8_m6(const uint4* __restrict__ Q4, const __half2* __restrict__ SC2, const uint2* __restrict__ loXq, const float2* __restrict__ loXm, const float* __restrict__ xn, float* __restrict__ mixed, uint2* __restrict__ mixedXq, float2* __restrict__ mixedXm, int H) { q4_hc_up_pregated_i8_impl<6>(Q4, SC2, loXq, loXm, xn, mixed, mixedXq, mixedXm, H); }
 
 // Scale lo_inject[m, stride] by 1/hc, apply silu to lo[0..hcLr-1], copy inject[hcLr..stride-1]
 extern "C" __global__ void q4_hc_lo_silu(
