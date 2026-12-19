@@ -106,8 +106,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           gh release create "$TAG" \
+            --repo "$REPO" \
             artifacts/t4engine-win-x64.zip \
             artifacts/t4engine-linux-x64.tar.gz \
             artifacts/SHA256SUMS.txt \
