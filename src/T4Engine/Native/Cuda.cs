@@ -200,6 +200,7 @@ public sealed unsafe class Cuda : IDisposable
                     AddDir(Path.Combine(root, "targets", "x86_64-linux", "lib"));
                 }
             }
+            AddDir("/usr/local/nvidia/lib64");
             AddDir("/usr/local/cuda/lib64");
             AddDir("/usr/local/cuda/targets/x86_64-linux/lib");
             AddDir("/usr/lib/x86_64-linux-gnu");
