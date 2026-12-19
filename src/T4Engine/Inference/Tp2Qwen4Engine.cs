@@ -33,6 +33,8 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
     readonly Tp2Peer[] _peers = new Tp2Peer[2];
     readonly HostPleTable? _pleTable;
     readonly IntPtr _pinnedHost;
+    readonly IntPtr _p2pSeq0, _p2pSeq1, _p2pBuf0, _p2pBuf1;
+    readonly bool _useP2p;
     readonly Barrier _syncBarrier = new(2);
 
     readonly Thread[] _threads = new Thread[2];
@@ -87,6 +89,41 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
         long offPf1A = offPf0B + pfBytes;
         long offPf1B = offPf1A + pfBytes;
 
+        IntPtr arSeq0 = Cuda.Ptr(d0, offSeq0);
+        IntPtr arSeq1 = Cuda.Ptr(d0, offSeq1);
+        IntPtr arBuf0 = Cuda.Ptr(d0, offHb0);
+        IntPtr arBuf1 = Cuda.Ptr(d0, offHb1);
+
+        // When hardware P2P is available (e.g. PCIe PHB/PIX/NVLink), use Direct GPU-to-GPU Push:
+        // GPU 0 pushes directly into GPU 1's VRAM (_p2pBuf1/_p2pSeq1) and polls/reads its own local VRAM (_p2pBuf0/_p2pSeq0).
+        // Eliminates PCIe read-polling and host RAM roundtrips on all 93 AllReduces per MTP step!
+        bool wantP2p = Environment.GetEnvironmentVariable("T4_TP2_P2P") != "0";
+        if (wantP2p && cuda0.CanAccessPeer(cuda1) && cuda1.CanAccessPeer(cuda0))
+        {
+            cuda0.EnablePeerAccess(cuda1);
+            cuda1.EnablePeerAccess(cuda0);
+
+            cuda0.BindContext();
+            _p2pSeq0 = cuda0.Alloc(seqRegionBytes);
+            _p2pBuf0 = cuda0.Alloc(hbBytes);
+            cuda0.Memset(_p2pSeq0, 0, seqRegionBytes);
+            cuda0.Memset(_p2pBuf0, 0, hbBytes);
+
+            cuda1.BindContext();
+            _p2pSeq1 = cuda1.Alloc(seqRegionBytes);
+            _p2pBuf1 = cuda1.Alloc(hbBytes);
+            cuda1.Memset(_p2pSeq1, 0, seqRegionBytes);
+            cuda1.Memset(_p2pBuf1, 0, hbBytes);
+
+            // Swap destination pointers so myBuf/mySeq -> peer VRAM (posted write), peerBuf/peerSeq -> OWN local VRAM (local read/spin!)
+            arSeq0 = _p2pSeq1;
+            arSeq1 = _p2pSeq0;
+            arBuf0 = _p2pBuf1;
+            arBuf1 = _p2pBuf0;
+            _useP2p = true;
+            Console.Error.WriteLine($"[tp=2] P2P direct GPU-to-GPU Push AllReduce enabled ({hbBytes / 1024.0:F0} KB/GPU inbox)");
+        }
+
         int localVocab = ws0.Get("token_embd.weight").Rows;
         fullCfg.Vocab = localVocab + ws1.Get("token_embd.weight").Rows;
 
@@ -96,10 +133,10 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
             {
                 Rank = r,
                 VocabOffset = r * localVocab,
-                Seq0 = Cuda.Ptr(d0, offSeq0),
-                Seq1 = Cuda.Ptr(d0, offSeq1),
-                HostBuf0 = Cuda.Ptr(d0, offHb0),
-                HostBuf1 = Cuda.Ptr(d0, offHb1),
+                Seq0 = arSeq0,
+                Seq1 = arSeq1,
+                HostBuf0 = arBuf0,
+                HostBuf1 = arBuf1,
                 PfDev0 = new[] { Cuda.Ptr(d0, offPf0A), Cuda.Ptr(d0, offPf0B) },
                 PfDev1 = new[] { Cuda.Ptr(d0, offPf1A), Cuda.Ptr(d0, offPf1B) },
                 PfCpuHost0 = new[] { Cuda.Ptr(_pinnedHost, offPf0A), Cuda.Ptr(_pinnedHost, offPf0B) },
@@ -400,7 +437,7 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
         int i0 = 0, i1 = 0;
         RunParallel(r =>
         {
-            var (v, i) = _engines[r].GreedyLocalRow(0);
+            var (v, i) = _engines[r].GreedyLocalLast();
             if (r == 0) { v0 = v; i0 = i; }
             else { v1 = v; i1 = i; }
         });
@@ -457,12 +494,16 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
         foreach (var e in _peers[0].EvWrite0) _cudas[0].DestroyEvent(e);
         foreach (var e in _peers[0].EvRead0) _cudas[0].DestroyEvent(e);
         _engines[0].Dispose();
+        if (_p2pSeq0 != IntPtr.Zero) _cudas[0].Free(_p2pSeq0);
+        if (_p2pBuf0 != IntPtr.Zero) _cudas[0].Free(_p2pBuf0);
         _cudas[0].FreeHostPinned(_pinnedHost);
 
         _cudas[1].BindContext();
         foreach (var e in _peers[1].EvWrite1) _cudas[1].DestroyEvent(e);
         foreach (var e in _peers[1].EvRead1) _cudas[1].DestroyEvent(e);
         _engines[1].Dispose();
+        if (_p2pSeq1 != IntPtr.Zero) _cudas[1].Free(_p2pSeq1);
+        if (_p2pBuf1 != IntPtr.Zero) _cudas[1].Free(_p2pBuf1);
 
         _pleTable?.Dispose();
         _syncBarrier.Dispose();

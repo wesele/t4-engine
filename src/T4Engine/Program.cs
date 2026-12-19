@@ -805,8 +805,8 @@ extern ""C"" __global__ void p2p_ar(
         var cudas = new List<Cuda>(devices.Length);
         try
         {
-            HostPleTable? pleTable = cfg.IsQwen4
-                ? HostPleTable.TryOpen(gguf, preload: Environment.GetEnvironmentVariable("T4_PLE_MMAP") != "1", log)
+            Task<HostPleTable?>? pleTask = cfg.IsQwen4
+                ? Task.Run(() => HostPleTable.TryOpen(gguf, preload: Environment.GetEnvironmentVariable("T4_PLE_MMAP") != "1", log))
                 : null;
 
             if (devices.Length == 1)
@@ -816,6 +816,7 @@ extern ""C"" __global__ void p2p_ar(
                 var kernels = GpuKernels.Compile(cuda);
                 kernels.SmemxQ4 = smemx;
                 var ws = WeightStore.Upload(cuda, gguf, kernels, log);
+                var pleTable = pleTask != null ? pleTask.GetAwaiter().GetResult() : null;
                 if (cfg.IsQwen4)
                 {
                     var q4 = new Qwen4Engine(cuda, kernels, ws, cfg, maxSeq, pleTable);
@@ -832,15 +833,24 @@ extern ""C"" __global__ void p2p_ar(
                 var cuda1 = CreateCuda(devices[1]);
                 cudas.Add(cuda1);
 
-                cuda0.BindContext();
-                var k0 = GpuKernels.Compile(cuda0);
-                k0.SmemxQ4 = smemx;
-                var ws0 = WeightStore.UploadSharded(cuda0, gguf, k0, 0, 2, cfg, log);
-
-                cuda1.BindContext();
-                var k1 = GpuKernels.Compile(cuda1);
-                k1.SmemxQ4 = smemx;
-                var ws1 = WeightStore.UploadSharded(cuda1, gguf, k1, 1, 2, cfg, log);
+                GpuKernels k0 = null!, k1 = null!;
+                WeightStore ws0 = null!, ws1 = null!;
+                var t0 = Task.Run(() =>
+                {
+                    cuda0.BindContext();
+                    k0 = GpuKernels.Compile(cuda0);
+                    k0.SmemxQ4 = smemx;
+                    ws0 = WeightStore.UploadSharded(cuda0, gguf, k0, 0, 2, cfg, log);
+                });
+                var t1 = Task.Run(() =>
+                {
+                    cuda1.BindContext();
+                    k1 = GpuKernels.Compile(cuda1);
+                    k1.SmemxQ4 = smemx;
+                    ws1 = WeightStore.UploadSharded(cuda1, gguf, k1, 1, 2, cfg, log);
+                });
+                Task.WaitAll(t0, t1);
+                var pleTable = pleTask != null ? pleTask.GetAwaiter().GetResult() : null;
 
                 if (cfg.IsQwen4)
                 {

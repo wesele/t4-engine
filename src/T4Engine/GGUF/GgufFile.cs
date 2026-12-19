@@ -260,37 +260,20 @@ public sealed class GgufFile : IDisposable
     public string ShardPath(int shardIndex) => _shards[shardIndex].Name;
 
     public void ReadTensorChunk(GgufTensor t, byte[] buf, long offset, int count)
-    {
-        var fs = _shards[t.ShardIndex];
-        lock (fs)
-        {
-            fs.Seek(t.DataOffset + offset, SeekOrigin.Begin);
-            int got = 0;
-            while (got < count)
-            {
-                int n = fs.Read(buf, got, count - got);
-                if (n <= 0) throw new EndOfStreamException($"tensor {t.Name} truncated");
-                got += n;
-            }
-        }
-    }
+        => ReadAt(t.ShardIndex, t.DataOffset + offset, buf, count);
 
     /// <summary>Read `count` bytes from an absolute file offset into buf.</summary>
     public void ReadAt(long offset, byte[] buf, int count) => ReadAt(0, offset, buf, count);
 
     public void ReadAt(int shardIndex, long offset, byte[] buf, int count)
     {
-        var fs = _shards[shardIndex];
-        lock (fs)
+        var handle = _shards[shardIndex].SafeFileHandle;
+        int got = 0;
+        while (got < count)
         {
-            fs.Seek(offset, SeekOrigin.Begin);
-            int got = 0;
-            while (got < count)
-            {
-                int n = fs.Read(buf, got, count - got);
-                if (n <= 0) throw new EndOfStreamException($"read at 0x{offset:X} truncated");
-                got += n;
-            }
+            int n = RandomAccess.Read(handle, buf.AsSpan(got, count - got), offset + got);
+            if (n <= 0) throw new EndOfStreamException($"read at 0x{offset:X} truncated");
+            got += n;
         }
     }
 

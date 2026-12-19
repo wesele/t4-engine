@@ -602,7 +602,7 @@ public static class OpenAiServer
                     deltaLen = promptIds.Length - pfStart;
                 }
 
-                if (turnPrefixLen > pfStart && turnPrefixLen - pfStart >= state.Opts.PrefillMin)
+                if (turnPrefixLen > pfStart && turnPrefixLen - pfStart >= Math.Max(64, state.Opts.PrefillMin))
                 {
                     int curBase = pfStart;
                     int[] tpSlice = promptIds[pfStart..turnPrefixLen];

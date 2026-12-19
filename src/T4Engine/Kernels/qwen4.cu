@@ -1186,40 +1186,68 @@ __device__ __forceinline__ void quantize_warp_q8_1(
     }
 }
 
-// Grouped RMSNorm over res_hc[m, hc, n] -> xn[m, hc * n]
-// Grid = m * hc blocks, Block = 256.
+// Grouped RMSNorm over res_hc[m, hc, n] -> xn[m, hc * n], with optional fused Q8_1 quantization
+// Grid = m * hc blocks, Block = 256 (8 warps = 32-element Q8_1 blocks per warp).
 extern "C" __global__ void q4_hc_grouped_rmsnorm(
     const float* __restrict__ resHc,
     const float* __restrict__ normW,
     float* __restrict__ xn,
-    int m, int hc, int n, float eps)
+    int m, int hc, int n, float eps,
+    uint2* __restrict__ xqSeq,
+    float2* __restrict__ xmeta)
 {
     int row = blockIdx.x;
     if (row >= m * hc) return;
     int c = row % hc;
     __shared__ float red[8];
-    const int n4 = n >> 2;
-    const float4* xr = reinterpret_cast<const float4*>(resHc + (long long)row * n);
-    const float4* wr = reinterpret_cast<const float4*>(normW + (long long)c * n);
-    float4* yr = reinterpret_cast<float4*>(xn + (long long)row * n);
+    __shared__ int qsh[256];
+    const int wid = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int nB = n >> 5;
+    const float* xr = resHc + (long long)row * n;
+    const float* wr = normW + (long long)c * n;
+    float* yr = xn + (long long)row * n;
 
-    float4 rv[4];
+    float rv[8];
     float ss = 0.0f;
-    int k = 0;
-    for (int i = threadIdx.x; i < n4; i += blockDim.x)
+    if (nB <= 64)
     {
-        float4 v = xr[i];
-        rv[k++] = v;
-        ss += v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+        int k = 0;
+        for (int b = wid; b < nB; b += 8)
+        {
+            float v = xr[b * 32 + lane];
+            rv[k++] = v;
+            ss += v * v;
+        }
+        ss = blockReduceSum<8>(ss, red);
+        float inv = rsqrtf(ss / (float)n + eps);
+        k = 0;
+        for (int b = wid; b < nB; b += 8)
+        {
+            int d = b * 32 + lane;
+            float xv = rv[k++] * inv * wr[d];
+            yr[d] = xv;
+            if (xqSeq)
+                quantize_warp_q8_1(xv, row * nB + b, lane, wid, qsh, xqSeq, xmeta);
+        }
     }
-    ss = blockReduceSum<8>(ss, red);
-    float inv = 1.0f / sqrtf(ss / (float)n + eps);
-    k = 0;
-    for (int i = threadIdx.x; i < n4; i += blockDim.x)
+    else
     {
-        float4 w = wr[i];
-        float4 r = rv[k++];
-        yr[i] = make_float4(r.x * inv * w.x, r.y * inv * w.y, r.z * inv * w.z, r.w * inv * w.w);
+        for (int b = wid; b < nB; b += 8)
+        {
+            float v = xr[b * 32 + lane];
+            ss += v * v;
+        }
+        ss = blockReduceSum<8>(ss, red);
+        float inv = rsqrtf(ss / (float)n + eps);
+        for (int b = wid; b < nB; b += 8)
+        {
+            int d = b * 32 + lane;
+            float xv = xr[d] * inv * wr[d];
+            yr[d] = xv;
+            if (xqSeq)
+                quantize_warp_q8_1(xv, row * nB + b, lane, wid, qsh, xqSeq, xmeta);
+        }
     }
 }
 
@@ -1808,51 +1836,104 @@ extern "C" __global__ void q4_tp2_ar_f16_sum(
     }
 }
 
-// Parallel HC combine + optional grouped RMSNorm across all (t, c) pairs: Grid = m * hc, Block = 256.
+// Parallel HC combine + optional grouped RMSNorm + optional fused Q8_1 quant across all (t, c) pairs: Grid = m * hc, Block = 256.
 extern "C" __global__ void q4_hc_combine_norm_batch(
     float* __restrict__ resHc,
     const float* __restrict__ blockOut,
     const float* __restrict__ inject,
     const float* __restrict__ nextNormW,
     float* __restrict__ nextXn,
-    int m, int hc, int n, float eps)
+    int m, int hc, int n, float eps,
+    uint2* __restrict__ nextXqSeq,
+    float2* __restrict__ nextXmeta)
 {
     int row = blockIdx.x;
     if (row >= m * hc) return;
     int t = row / hc;
     int c = row - t * hc;
-    const int n4 = n >> 2;
+    const int wid = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int nB = n >> 5;
     __shared__ float red[8];
+    __shared__ int qsh[256];
 
     float p = 2.0f * sigmoidF(inject[(long long)t * hc + c]);
-    const float4* bo4 = reinterpret_cast<const float4*>(blockOut + (long long)t * n);
+    const float* bo = blockOut + (long long)t * n;
     long long base = (long long)row * n;
-    float4 rv[4];
+
+    float rv[8];
     float ss = 0.0f;
-    int k = 0;
-    for (int d4 = threadIdx.x; d4 < n4; d4 += blockDim.x)
+    if (nB <= 64)
     {
-        float4 r = *reinterpret_cast<const float4*>(resHc + base + d4 * 4);
-        float4 s = bo4[d4];
-        r.x += s.x * p; r.y += s.y * p; r.z += s.z * p; r.w += s.w * p;
-        *reinterpret_cast<float4*>(resHc + base + d4 * 4) = r;
-        rv[k++] = r;
-        ss += r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w;
-    }
-    if (nextXn && nextNormW)
-    {
-        ss = blockReduceSum<8>(ss, red);
-        float inv = 1.0f / sqrtf(ss / (float)n + eps);
-        const float* wr = nextNormW + (long long)c * n;
-        k = 0;
-        for (int d4 = threadIdx.x; d4 < n4; d4 += blockDim.x)
+        int k = 0;
+        for (int b = wid; b < nB; b += 8)
         {
-            float4 w = *reinterpret_cast<const float4*>(wr + d4 * 4);
-            float4 r = rv[k++];
-            *reinterpret_cast<float4*>(nextXn + base + d4 * 4) =
-                make_float4(r.x * inv * w.x, r.y * inv * w.y, r.z * inv * w.z, r.w * inv * w.w);
+            int d = b * 32 + lane;
+            float r = resHc[base + d] + bo[d] * p;
+            resHc[base + d] = r;
+            rv[k++] = r;
+            ss += r * r;
+        }
+        if (nextXn && nextNormW)
+        {
+            ss = blockReduceSum<8>(ss, red);
+            float inv = rsqrtf(ss / (float)n + eps);
+            const float* wr = nextNormW + (long long)c * n;
+            k = 0;
+            for (int b = wid; b < nB; b += 8)
+            {
+                int d = b * 32 + lane;
+                float xv = rv[k++] * inv * wr[d];
+                nextXn[base + d] = xv;
+                if (nextXqSeq)
+                    quantize_warp_q8_1(xv, row * nB + b, lane, wid, qsh, nextXqSeq, nextXmeta);
+            }
         }
     }
+    else
+    {
+        for (int b = wid; b < nB; b += 8)
+        {
+            int d = b * 32 + lane;
+            float r = resHc[base + d] + bo[d] * p;
+            resHc[base + d] = r;
+            ss += r * r;
+        }
+        if (nextXn && nextNormW)
+        {
+            ss = blockReduceSum<8>(ss, red);
+            float inv = rsqrtf(ss / (float)n + eps);
+            const float* wr = nextNormW + (long long)c * n;
+            for (int b = wid; b < nB; b += 8)
+            {
+                int d = b * 32 + lane;
+                float xv = resHc[base + d] * inv * wr[d];
+                nextXn[base + d] = xv;
+                if (nextXqSeq)
+                    quantize_warp_q8_1(xv, row * nB + b, lane, wid, qsh, nextXqSeq, nextXmeta);
+            }
+        }
+    }
+}
+
+// Batched async state rollback for MTP verify rejection (replaces 60+ synchronous DtoD calls with 1 async kernel).
+// Grid = (count, 16), Block = 256. All buffers are 16-byte aligned and byte sizes are multiples of 16.
+extern "C" __global__ void q4_rollback_states(
+    const unsigned long long* __restrict__ dstPtrs,
+    const unsigned long long* __restrict__ srcBasePtrs,
+    const int* __restrict__ sizesBytes,
+    int snapIdx, int count)
+{
+    int idx = blockIdx.x;
+    if (idx >= count) return;
+    int bytes = sizesBytes[idx];
+    int n16 = bytes >> 4;
+    uint4* dst = reinterpret_cast<uint4*>(dstPtrs[idx]);
+    const uint4* src = reinterpret_cast<const uint4*>(srcBasePtrs[idx] + (unsigned long long)snapIdx * (unsigned long long)bytes);
+    int stride = gridDim.y * blockDim.x;
+    int tid = blockIdx.y * blockDim.x + threadIdx.x;
+    for (int i = tid; i < n16; i += stride)
+        dst[i] = src[i];
 }
 
 // MTP input preparation:

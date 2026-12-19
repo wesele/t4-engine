@@ -51,7 +51,7 @@ public sealed class GpuKernels
     readonly IntPtr[] _q4ShGateUpSiluQ82P = new IntPtr[4];
     IntPtr _q4Q6K2PToQ40_2P, _q4GemvQ40_2PM1;
     IntPtr _q4EmbedQ5K, _q4Tp2ArEmbedHc, _q4PfEmbedAddHc, _q4PfEmbedAddHcQ8, _q4Tp2ArF32, _q4F32ToQ80;
-    IntPtr _q4HcGroupedNorm, _q4HcLoSilu, _q4HcLoSiluQ8, _q4HcPreGated, _q4HcCombine, _q4Tp2ArHcCombineNorm, _q4Tp2ArHcCombineNormF16M1, _q4Tp2ArF16Sum, _q4HcCombineNormBatch;
+    IntPtr _q4HcGroupedNorm, _q4HcLoSilu, _q4HcLoSiluQ8, _q4HcPreGated, _q4HcCombine, _q4Tp2ArHcCombineNorm, _q4Tp2ArHcCombineNormF16M1, _q4Tp2ArF16Sum, _q4HcCombineNormBatch, _q4RollbackStates;
     IntPtr _q4Tp2PfArHcCombine, _q4Tp2PfArHcCombineNorm, _q4Tp2PfArHcCombineQ8, _q4Tp2PfArHcCombineNormQ8;
     IntPtr _q4MtpEhPrep, _q4PleGateNorm, _q4PleConvSiluAdd;
     IntPtr _q4ConvStepSnap, _q4GdnSplitQkvz, _q4GdnStepSig, _q4GdnRmsNormSigQ8;
@@ -1335,6 +1335,7 @@ public sealed class GpuKernels
         _q4Tp2ArHcCombineNormF16M1 = Cuda.GetFunction(_q4Mod, "q4_tp2_ar_hc_combine_norm_f16_m1", out _);
         _q4Tp2ArF16Sum = Cuda.GetFunction(_q4Mod, "q4_tp2_ar_f16_sum", out _);
         _q4HcCombineNormBatch = Cuda.GetFunction(_q4Mod, "q4_hc_combine_norm_batch", out _);
+        _q4RollbackStates = Cuda.GetFunction(_q4Mod, "q4_rollback_states", out _);
         _q4Tp2PfArHcCombine = Cuda.GetFunction(_q4Mod, "q4_tp2_pf_ar_hc_combine", out _);
         _q4Tp2PfArHcCombineNorm = Cuda.GetFunction(_q4Mod, "q4_tp2_pf_ar_hc_combine_norm", out _);
         _q4Tp2PfArHcCombineQ8 = Cuda.GetFunction(_q4Mod, "q4_tp2_pf_ar_hc_combine_q8", out _);
@@ -1519,9 +1520,7 @@ public sealed class GpuKernels
         IntPtr xqSeq = default, IntPtr xmeta = default)
     {
         Cuda.Launch(_q4HcGroupedNorm, m * hc, 1, 1, 256,
-            new KArg[] { resHc, normW, xn, m, hc, n, eps });
-        if (xqSeq != IntPtr.Zero)
-            Q4QuantizeXBatch(xn, xqSeq, xmeta, m, hc * n);
+            new KArg[] { resHc, normW, xn, m, hc, n, eps, xqSeq, xmeta });
     }
 
     public void Q4HcLoSilu(IntPtr loInject, IntPtr loOut, IntPtr injectOut, int m, int hcLr, int hc, int stride)
@@ -1575,22 +1574,31 @@ public sealed class GpuKernels
             int smem = (n + 8) * 4;
             Cuda.Launch(_q4Tp2ArHcCombineNorm, 1, 1, 1, 256, smem,
                 new KArg[] { localOut, resHc, inject, nextNormW, nextXn, hb0, hb1, seq0, seq1, dEpoch, rank, slot, m, hc, n, eps });
+            if (nextXqSeq != IntPtr.Zero && nextXn != IntPtr.Zero && nextNormW != IntPtr.Zero)
+                Q4QuantizeXBatch(nextXn, nextXqSeq, nextXmeta, m, hc * n);
         }
         else if (m == 1)
         {
             int smem = (n + 8) * 4;
             Cuda.Launch(_q4Tp2ArHcCombineNormF16M1, 1, 1, 1, 256, smem,
                 new KArg[] { localOut, resHc, inject, nextNormW, nextXn, hb0, hb1, seq0, seq1, dEpoch, rank, slot, hc, n, eps });
+            if (nextXqSeq != IntPtr.Zero && nextXn != IntPtr.Zero && nextNormW != IntPtr.Zero)
+                Q4QuantizeXBatch(nextXn, nextXqSeq, nextXmeta, m, hc * n);
         }
         else
         {
             Cuda.Launch(_q4Tp2ArF16Sum, 1, 1, 1, 256,
                 new KArg[] { localOut, hb0, hb1, seq0, seq1, dEpoch, rank, slot, m, n });
             Cuda.Launch(_q4HcCombineNormBatch, m * hc, 1, 1, 256,
-                new KArg[] { resHc, localOut, inject, nextNormW, nextXn, m, hc, n, eps });
+                new KArg[] { resHc, localOut, inject, nextNormW, nextXn, m, hc, n, eps, nextXqSeq, nextXmeta });
         }
-        if (nextXqSeq != IntPtr.Zero && nextXn != IntPtr.Zero && nextNormW != IntPtr.Zero)
-            Q4QuantizeXBatch(nextXn, nextXqSeq, nextXmeta, m, hc * n);
+    }
+
+    public void Q4RollbackStates(IntPtr dstPtrs, IntPtr srcBasePtrs, IntPtr sizesBytes, int snapIdx, int count)
+    {
+        if (count <= 0) return;
+        Cuda.Launch(_q4RollbackStates, count, 16, 1, 256,
+            new KArg[] { dstPtrs, srcBasePtrs, sizesBytes, snapIdx, count });
     }
 
     public void Q4Tp2PfArHcCombine(IntPtr resHc, IntPtr localOut, IntPtr peer16, IntPtr inject, int m, int hc, int n)

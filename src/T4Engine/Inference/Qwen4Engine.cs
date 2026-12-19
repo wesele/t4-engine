@@ -84,6 +84,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     readonly IntPtr _snapPleRing;
     readonly IntPtr[] _snapConvRing;
     readonly IntPtr[] _snapGdnState;
+    readonly IntPtr _rbDstPtrs, _rbSrcBasePtrs, _rbSizesBytes;
+    readonly int _rbCount;
 
     // Paged KV + Indexer raw/pool caches for all QSA layers (trunk + MTP)
     readonly int _kvMaxPages;
@@ -100,6 +102,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     readonly IntPtr _decIdxScores;
     readonly IntPtr[,] _fwdGraphs = new IntPtr[4, 2]; // [m-1, saveSnaps ? 1 : 0]
     IntPtr _mtpDraftGraph0, _mtpDraftGraphN;
+    readonly IntPtr[] _mtpFusedDraftGraphs = new IntPtr[3]; // [m-2] for fused catchup+draft0 (m=2..4)
     readonly IntPtr[] _mtpCatchupGraphs = new IntPtr[3]; // [m-1] for m=1..3
     readonly IntPtr _xqSeq, _xmeta;
     readonly IntPtr _pleEmb, _pleKey, _pleVal, _pleGated, _pleNormConv;
@@ -118,11 +121,15 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     readonly int[] _argmaxPairsHost = new int[8];
     readonly float[] _pleHostSmall;
     readonly int[] _pleIdxSmall;
+    readonly IntPtr _pinnedSmallHost;
     readonly List<IntPtr> _ownedAllocs = new();
 
     // ---- MTP runtime state ----
     int _mtpPos;
     bool _hasPendingH;
+    int _lastLogitRow;
+    readonly int[] _mtpDeferredIds = new int[4];
+    int _mtpDeferredCount;
 
     // ---- GEMM dequant scratch ----
     readonly IntPtr _gemmScratch, _gemmScratch2;
@@ -343,6 +350,41 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
                 _snapPleRing = Alloc(3L * pleHist * hcDim * 4);
         }
 
+        if (_hasMtp)
+        {
+            var rbDst = new List<ulong>();
+            var rbSrc = new List<ulong>();
+            var rbSz = new List<int>();
+            if (_pleRing != IntPtr.Zero)
+            {
+                rbDst.Add((ulong)_pleRing.ToInt64());
+                rbSrc.Add((ulong)_snapPleRing.ToInt64());
+                rbSz.Add(checked(pleHist * hcDim * 4));
+            }
+            int convBytes = checked((cfg.ConvKernel - 1) * qkvDim * 4);
+            int gdnBytes = checked(cfg.NumVHeads * cfg.HeadKDim * cfg.HeadVDim * 4);
+            for (int l = 0; l < _trunkLayers; l++)
+            {
+                if (!_lt[l].IsRecr) continue;
+                rbDst.Add((ulong)_convRing[l].ToInt64());
+                rbSrc.Add((ulong)_snapConvRing[l].ToInt64());
+                rbSz.Add(convBytes);
+                rbDst.Add((ulong)_gdnState[l].ToInt64());
+                rbSrc.Add((ulong)_snapGdnState[l].ToInt64());
+                rbSz.Add(gdnBytes);
+            }
+            _rbCount = rbDst.Count;
+            if (_rbCount > 0)
+            {
+                _rbDstPtrs = Alloc((long)_rbCount * 8);
+                _rbSrcBasePtrs = Alloc((long)_rbCount * 8);
+                _rbSizesBytes = Alloc((long)_rbCount * 4);
+                Cuda.HtoD(_rbDstPtrs, rbDst.ToArray());
+                Cuda.HtoD(_rbSrcBasePtrs, rbSrc.ToArray());
+                Cuda.HtoD(_rbSizesBytes, rbSz.ToArray());
+            }
+        }
+
         if (_tp != null)
         {
             _dArEpoch = Alloc(4);
@@ -434,6 +476,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
         _pleHostSmall = new float[maxM * pleDim];
         _pleIdxSmall = new int[maxM * Math.Max(1, cfg.PleHeads)];
+        _pinnedSmallHost = Cuda.AllocHostPinned(64L + (long)maxM * pleDim * 4, deviceMap: false);
 
         // GEMM dequant scratch sized for largest non-vocab 2D projection
         long maxGemmElems = 12288L * H;
@@ -660,8 +703,27 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             }
         }
         Cuda.Memset(_dPendingH, 0, (long)Cfg.HcCount * Cfg.Hidden * 4);
+        _lastLogitRow = 0;
+        _mtpDeferredCount = 0;
         LastDraftCount = 0;
         LastAcceptedCount = 0;
+    }
+
+    unsafe void UploadTokIdsAsync(int[] ids, int m)
+    {
+        int* pTok = (int*)_pinnedSmallHost;
+        for (int i = 0; i < m; i++) pTok[i] = ids[i];
+        Cuda.HtoDAsync(_tokIds, _pinnedSmallHost, (long)m * 4);
+    }
+
+    internal void FlushDeferredMtpCatchup()
+    {
+        if (_mtpDeferredCount <= 0) return;
+        int cnt = _mtpDeferredCount;
+        _mtpDeferredCount = 0;
+        var catchIds = new int[cnt];
+        Array.Copy(_mtpDeferredIds, 0, catchIds, 0, cnt);
+        RunMtpSmallBatch(catchIds, cnt, _mtpH, _mtpPos, computeLogits: false);
     }
 
     // ---- PLE host helper ----
@@ -687,9 +749,13 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
     unsafe void UploadPleSmall(int[] ids, int m, float[]? precomputedPle)
     {
         if (_pleTable == null) return;
+        int totalFloats = m * _pleTable.TotalDim;
+        IntPtr dstPin = Cuda.Ptr(_pinnedSmallHost, 64);
         if (precomputedPle != null)
         {
-            Cuda.HtoD(_pleEmb, precomputedPle, 0, m * _pleTable.TotalDim);
+            fixed (float* pSrc = precomputedPle)
+                Buffer.MemoryCopy(pSrc, (void*)dstPin, (long)totalFloats * 4, (long)totalFloats * 4);
+            Cuda.HtoDAsync(_pleEmb, dstPin, (long)totalFloats * 4);
             return;
         }
         int keep = Math.Min(_tokHistory.Count, _pleTable.NgramSize - 1);
@@ -698,9 +764,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         for (int i = 0; i < keep; i++) histAndBatch[i] = _tokHistory[histStart + i];
         for (int i = 0; i < m; i++) histAndBatch[keep + i] = ids[i];
         _pleTable.ComputeRowIndices(histAndBatch, keep, m, _pleIdxSmall.AsSpan(0, m * _pleTable.NumHeads));
-        fixed (float* pOut = _pleHostSmall)
-            _pleTable.GatherDequantF32(_pleIdxSmall.AsSpan(0, m * _pleTable.NumHeads), m, pOut);
-        Cuda.HtoD(_pleEmb, _pleHostSmall, 0, m * _pleTable.TotalDim);
+        _pleTable.GatherDequantF32(_pleIdxSmall.AsSpan(0, m * _pleTable.NumHeads), m, (float*)dstPin);
+        Cuda.HtoDAsync(_pleEmb, dstPin, (long)totalFloats * 4);
     }
 
     static readonly bool _pfArF16 = Environment.GetEnvironmentVariable("T4_PF_AR_F16") == "1";
@@ -751,6 +816,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
     internal void ForwardSmallBatch(int[] ids, int m, float[]? precomputedPle, bool saveSnaps)
     {
+        if (_mtpDeferredCount > 0) FlushDeferredMtpCatchup();
         var c = Cfg;
         if (Pos + m > MaxSeq)
             throw new InvalidOperationException($"pos ({Pos} + {m}) exceeds max-seq {MaxSeq}");
@@ -764,9 +830,10 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             Cuda.MemsetU32Async(_dArEpoch, _tp.Epoch);
         }
 
-        Cuda.HtoD(_tokIds, ids, 0, m);
+        UploadTokIdsAsync(ids, m);
         UploadPleSmall(ids, m, precomputedPle);
         Cuda.MemsetU32Async(_dPos, (uint)Pos);
+        _lastLogitRow = m - 1;
 
         if (HostProf)
         {
@@ -1121,14 +1188,28 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         int vocabOff = _tp != null ? _tp.VocabOffset : 0;
 
         int pos = Pos;
+        if (_mtpDeferredCount > 0) FlushDeferredMtpCatchup();
 
-        if (m <= 4 && !(_hasMtp && MtpEnabled))
+        if (m <= 4)
         {
             var sub = new int[m];
             Array.Copy(ids, start, sub, 0, m);
-            ForwardSmallBatch(sub, m, precomputedPle, saveSnaps: false);
+            if (_hasMtp && MtpEnabled)
+            {
+                // Save old _dPendingH as h_prev[0] BEFORE ForwardSmallBatch overwrites _dPendingH & _resHc!
+                Cuda.DtoDAsync(_mtpH, _dPendingH, (long)hcDim * 4);
+                ForwardSmallBatch(sub, m, precomputedPle, saveSnaps: false);
+                if (m > 1)
+                    Cuda.DtoDAsync(Cuda.Ptr(_mtpH, (long)hcDim * 4), _resHc, (long)(m - 1) * hcDim * 4);
+                RunMtpSmallBatch(sub, m, _mtpH, pos, computeLogits: false);
+            }
+            else
+            {
+                ForwardSmallBatch(sub, m, precomputedPle, saveSnaps: false);
+            }
             return;
         }
+        _lastLogitRow = 0;
 
         Cuda.HtoD(_pfTok, ids, start, m);
         if (_pleTable != null)
@@ -1555,7 +1636,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
         bool useGraph = Environment.GetEnvironmentVariable("T4_Q4_GRAPH") != "0" && !_q4Prof && !K.Prof
                      && ((m == 1 && computeLogits && argmaxLogits && (hSrc == _dPendingH || hSrc == _mtpOutH))
-                         || (!computeLogits && m >= 1 && m <= 3 && hSrc == _resHc));
+                         || (m >= 2 && m <= 4 && computeLogits && argmaxLogits && hSrc == _mtpH)
+                         || (!computeLogits && m >= 1 && m <= 3 && (hSrc == _resHc || hSrc == _mtpH)));
 
         if (_tp != null)
         {
@@ -1563,24 +1645,39 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
             Cuda.MemsetU32Async(_dArEpoch, _tp.Epoch);
         }
 
-        Cuda.HtoD(_tokIds, ids, 0, m);
+        UploadTokIdsAsync(ids, m);
         Cuda.MemsetU32Async(_dPos, (uint)posBase);
 
         if (useGraph)
         {
             if (computeLogits)
             {
-                ref IntPtr g = ref (hSrc == _dPendingH ? ref _mtpDraftGraph0 : ref _mtpDraftGraphN);
-                if (g == IntPtr.Zero)
+                if (m == 1)
                 {
-                    Cuda.Sync();
-                    Cuda.BeginCapture();
-                    EmitMtpSmallBatchKernels(m, hSrc, posBase, computeLogits: true, argmaxLogits: true, useDevicePos: true);
-                    g = Cuda.EndCaptureInstantiate();
+                    ref IntPtr g = ref (hSrc == _dPendingH ? ref _mtpDraftGraph0 : ref _mtpDraftGraphN);
+                    if (g == IntPtr.Zero)
+                    {
+                        Cuda.Sync();
+                        Cuda.BeginCapture();
+                        EmitMtpSmallBatchKernels(m, hSrc, posBase, computeLogits: true, argmaxLogits: true, useDevicePos: true);
+                        g = Cuda.EndCaptureInstantiate();
+                    }
+                    Cuda.LaunchGraph(g);
                 }
-                Cuda.LaunchGraph(g);
+                else
+                {
+                    ref IntPtr g = ref _mtpFusedDraftGraphs[m - 2];
+                    if (g == IntPtr.Zero)
+                    {
+                        Cuda.Sync();
+                        Cuda.BeginCapture();
+                        EmitMtpSmallBatchKernels(m, _mtpH, posBase, computeLogits: true, argmaxLogits: true, useDevicePos: true);
+                        g = Cuda.EndCaptureInstantiate();
+                    }
+                    Cuda.LaunchGraph(g);
+                }
             }
-            else
+            else if (hSrc == _resHc)
             {
                 ref IntPtr g = ref _mtpCatchupGraphs[m - 1];
                 if (g == IntPtr.Zero)
@@ -1591,6 +1688,10 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
                     g = Cuda.EndCaptureInstantiate();
                 }
                 Cuda.LaunchGraph(g);
+            }
+            else
+            {
+                EmitMtpSmallBatchKernels(m, hSrc, posBase, computeLogits: false, argmaxLogits: false, useDevicePos: false);
             }
         }
         else
@@ -1649,8 +1750,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
         IntPtr nextNormW = computeLogits ? _mtp.HcHeadNorm.Dev : IntPtr.Zero;
         IntPtr nextXn = computeLogits ? _xn : IntPtr.Zero;
-        IntPtr nextXq = computeLogits ? _xqSeq : IntPtr.Zero;
-        IntPtr nextXm = computeLogits ? _xmeta : IntPtr.Zero;
+        IntPtr nextXq = (computeLogits && m == 1) ? _xqSeq : IntPtr.Zero;
+        IntPtr nextXm = (computeLogits && m == 1) ? _xmeta : IntPtr.Zero;
         if (_tp != null)
         {
             K.Q4Tp2ArHcCombineNorm(_proj, _resHc, _inject, nextNormW, nextXn,
@@ -1682,6 +1783,9 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
     internal void EnsureMtpSyncedBeforeDraft(int posTarget)
     {
+        // If deferred catchup is pending from the previous step, it will be fused into Draft step 0!
+        if (_mtpDeferredCount > 0 && _mtpPos + _mtpDeferredCount == posTarget) return;
+        if (_mtpDeferredCount > 0) FlushDeferredMtpCatchup();
         // If ForwardToken was called outside MTP, _mtpPos might lag by 1 or more;
         // in normal Prefill -> SpeculativeStepGreedy flow, _mtpPos == Pos!
         if (_mtpPos == posTarget) return;
@@ -1695,8 +1799,21 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
     internal (float val, int id) MtpDraftStepLocal(int tok, int pos, bool usePendingH)
     {
-        IntPtr hSrc = usePendingH ? _dPendingH : _mtpOutH;
-        RunMtpSmallBatch(new[] { tok }, 1, hSrc, pos, computeLogits: true, argmaxLogits: true);
+        if (usePendingH && _mtpDeferredCount > 0)
+        {
+            int cnt = _mtpDeferredCount;
+            _mtpDeferredCount = 0;
+            int m = cnt + 1;
+            var ids = new int[m];
+            for (int i = 0; i < cnt; i++) ids[i] = _mtpDeferredIds[i];
+            ids[cnt] = tok;
+            RunMtpSmallBatch(ids, m, _mtpH, pos - cnt, computeLogits: true, argmaxLogits: true);
+        }
+        else
+        {
+            IntPtr hSrc = usePendingH ? _dPendingH : _mtpOutH;
+            RunMtpSmallBatch(new[] { tok }, 1, hSrc, pos, computeLogits: true, argmaxLogits: true);
+        }
         Cuda.DtoH(_argmaxPairs, _argmaxPairsHost, 2);
         return (BitConverter.Int32BitsToSingle(_argmaxPairsHost[1]), _argmaxPairsHost[0]);
     }
@@ -1706,49 +1823,47 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         var c = Cfg;
         int m = batchIds.Length;
         int hcDim = c.HcCount * c.Hidden;
-        int qkvDim = 2 * c.NumKHeads * c.HeadKDim + c.NumVHeads * c.HeadVDim;
 
         if (nKept < m)
         {
             int snapIdx = nKept - 1;
+            K.Q4RollbackStates(_rbDstPtrs, _rbSrcBasePtrs, _rbSizesBytes, snapIdx, _rbCount);
             if (_pleRing != IntPtr.Zero)
             {
                 int pleHist = (c.PleConvKernel - 1) * c.PleNgram;
-                long pleBytes = (long)pleHist * hcDim * 4;
-                Cuda.DtoD(_pleRing, Cuda.Ptr(_snapPleRing, snapIdx * pleBytes), pleBytes);
                 _pleWrite = (pleWriteBefore + nKept) % pleHist;
             }
             for (int l = 0; l < _trunkLayers; l++)
             {
                 if (!_lt[l].IsRecr) continue;
-                long convBytes = (long)(c.ConvKernel - 1) * qkvDim * 4;
-                long gdnBytes = (long)c.NumVHeads * c.HeadKDim * c.HeadVDim * 4;
-                Cuda.DtoD(_convRing[l], Cuda.Ptr(_snapConvRing[l], snapIdx * convBytes), convBytes);
                 _convWrite[l] = (convWriteBefore[l] + nKept) % (c.ConvKernel - 1);
-                Cuda.DtoD(_gdnState[l], Cuda.Ptr(_snapGdnState[l], snapIdx * gdnBytes), gdnBytes);
             }
             _tokHistory.RemoveRange(oldPos + nKept, m - nKept);
             Pos = oldPos + nKept;
         }
 
-        // Set _dPendingH to trunk's h_tgt[nKept - 1] BEFORE RunMtpSmallBatch overwrites _resHc!
-        Cuda.DtoD(_dPendingH, Cuda.Ptr(_resHc, (long)(nKept - 1) * hcDim * 4), (long)hcDim * 4);
+        // Save trunk h_tgt[nKept - 1] -> _dPendingH asynchronously
+        Cuda.DtoDAsync(_dPendingH, Cuda.Ptr(_resHc, (long)(nKept - 1) * hcDim * 4), (long)hcDim * 4);
         _hasPendingH = true;
 
-        // Catch up MTP blk.40 KV for accepted drafts (d_0 .. d_{accepted-1} need true trunk h_tgt[0 .. accepted-1])
+        // Defer MTP blk.40 catchup for accepted drafts (d_0 .. d_{accepted-1}) to fuse with next Draft step 0!
+        // Copy trunk h_tgt[0 .. accepted] (accepted + 1 vectors) -> _mtpH in one async DtoD!
         int accepted = nKept - 1;
         if (accepted > 0)
         {
-            var catchIds = new int[accepted];
-            Array.Copy(batchIds, 1, catchIds, 0, accepted);
-            // _resHc[0 .. accepted-1] holds trunk h_tgt for batchIds[0 .. accepted-1]
-            RunMtpSmallBatch(catchIds, accepted, _resHc, oldPos + 1, computeLogits: false);
+            Cuda.DtoDAsync(_mtpH, _resHc, (long)nKept * hcDim * 4);
+            for (int i = 0; i < accepted; i++) _mtpDeferredIds[i] = batchIds[1 + i];
+            _mtpDeferredCount = accepted;
+            _mtpPos = oldPos + 1;
         }
-        _mtpPos = oldPos + nKept;
+        else
+        {
+            _mtpDeferredCount = 0;
+            _mtpPos = oldPos + 1;
+        }
 
-        // Copy logits[nKept - 1] to _logits[0 .. Vocab-1] so GreedyNext/GetLogits see the verified token's logits
-        if (nKept > 1)
-            Cuda.DtoD(_logits, Cuda.Ptr(_logits, (long)(nKept - 1) * Cfg.Vocab * 4), (long)Cfg.Vocab * 4);
+        // Point _lastLogitRow to the verified token's row so we skip copying _logits synchronously!
+        _lastLogitRow = nKept - 1;
     }
 
     internal int CapturePleWrite() => _pleWrite;
@@ -1841,7 +1956,9 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         return (BitConverter.Int32BitsToSingle(_argmaxPairsHost[1]), _argmaxPairsHost[0]);
     }
 
-    public int GreedyNext() => GreedyLocalRow(0).id;
+    internal (float val, int id) GreedyLocalLast() => GreedyLocalRow(_lastLogitRow);
+
+    public int GreedyNext() => GreedyLocalRow(_lastLogitRow).id;
 
     public float[] GetLogits()
     {
@@ -1854,7 +1971,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
     internal void GetLogits(float[] dst, int dstOffset)
     {
-        Cuda.DtoH(_logits, dst, dstOffset, Cfg.Vocab);
+        IntPtr src = Cuda.Ptr(_logits, (long)_lastLogitRow * Cfg.Vocab * 4);
+        Cuda.DtoH(src, dst, dstOffset, Cfg.Vocab);
     }
 
     public (float val, int id)[] TopK(int n)
@@ -1892,6 +2010,7 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
 
     internal Qwen4Snapshot CaptureSnapshot(bool includeLogits = true)
     {
+        if (_mtpDeferredCount > 0) FlushDeferredMtpCatchup();
         Cuda.Sync();
         var c = Cfg;
         int L = _lt.Length;
@@ -1978,6 +2097,8 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         Pos = s.Pos;
         _mtpPos = s.MtpPos;
         _hasPendingH = s.HasPendingH;
+        _mtpDeferredCount = 0;
+        _lastLogitRow = 0;
         _tokHistory.Clear();
         _tokHistory.AddRange(s.TokHistory);
         _pleWrite = s.PleWrite;
@@ -2025,9 +2146,12 @@ public sealed class Qwen4Engine : IInferenceEngine, IMtpEngine
         Cuda.DestroyGraphExec(_mtpDraftGraphN); _mtpDraftGraphN = IntPtr.Zero;
         for (int i = 0; i < 3; i++)
         {
+            Cuda.DestroyGraphExec(_mtpFusedDraftGraphs[i]);
+            _mtpFusedDraftGraphs[i] = IntPtr.Zero;
             Cuda.DestroyGraphExec(_mtpCatchupGraphs[i]);
             _mtpCatchupGraphs[i] = IntPtr.Zero;
         }
+        if (_pinnedSmallHost != IntPtr.Zero) Cuda.FreeHostPinned(_pinnedSmallHost);
         foreach (var p in _pfBufs) Cuda.Free(p);
         _pfBufs.Clear();
         if (_idxScores != IntPtr.Zero) Cuda.Free(_idxScores);
