@@ -567,7 +567,7 @@ extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m4(const int8_t* __restrict_
 extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m5(const int8_t* __restrict__ PG, const __half* __restrict__ SG, const int8_t* __restrict__ PU, const __half* __restrict__ SU, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_sh_gate_up_silu_q8_2p_impl<5>(PG, SG, PU, SU, xqSeq, xmeta, y, rows, cols); }
 extern "C" __global__ void q4_sh_gate_up_silu_q8_2p_m6(const int8_t* __restrict__ PG, const __half* __restrict__ SG, const int8_t* __restrict__ PU, const __half* __restrict__ SU, const uint2* __restrict__ xqSeq, const float2* __restrict__ xmeta, float* __restrict__ y, int rows, int cols) { q4_sh_gate_up_silu_q8_2p_impl<6>(PG, SG, PU, SU, xqSeq, xmeta, y, rows, cols); }
 
-// ---- Q5_K __dp4a GEMV (2 rows per warp, 8 warps/block = 16 rows/block, shares xq/xmeta across 2 rows!) ----
+// ---- Q5_K __dp4a GEMV (1 warp per row, 8 warps/block — optimal register pressure on sm_75) ----
 template<int M>
 __device__ __forceinline__ void q4_gemv_dp4a_q5_k_impl(
     const uint8_t* __restrict__ W,
@@ -577,83 +577,47 @@ __device__ __forceinline__ void q4_gemv_dp4a_q5_k_impl(
     int rows, int cols, long long rowBytes)
 {
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int row0 = (blockIdx.x * 8 + warp) * 2;
-    if (row0 >= rows) return;
-    const int row1 = row0 + 1;
-    const bool hasB = row1 < rows;
+    const int row = blockIdx.x * 8 + warp;
+    if (row >= rows) return;
 
-    const uint8_t* wrA = W + (long long)row0 * rowBytes;
-    const uint8_t* wrB = wrA + rowBytes;
+    const uint8_t* wr = W + (long long)row * rowBytes;
     const int nsb = cols >> 8;
     const int nB = cols >> 5;
     const int xStride = nB * 4;
     const int sub = lane >> 2;
     const int posB = (lane & 3) * 8;
     const int sh = (sub & 1) * 4;
-    const int qoff = 48 + (sub >> 1) * 32 + posB;
-    const int hoff = 16 + posB;
 
-    float accA[M], accB[M];
+    float acc[M];
     #pragma unroll
-    for (int t = 0; t < M; t++) { accA[t] = 0.f; accB[t] = 0.f; }
+    for (int t = 0; t < M; t++) acc[t] = 0.f;
     for (int sb = 0; sb < nsb; sb++)
     {
-        const uint8_t* wA = wrA + (long long)sb * 176;
-        uint4 hdrA = __ldg(reinterpret_cast<const uint4*>(wA));
-        uint2 q01A = __ldg(reinterpret_cast<const uint2*>(wA + qoff));
-        uint2 h01A = __ldg(reinterpret_cast<const uint2*>(wA + hoff));
-
-        uint4 hdrB = make_uint4(0, 0, 0, 0);
-        uint2 q01B = make_uint2(0, 0), h01B = make_uint2(0, 0);
-        if (hasB)
-        {
-            const uint8_t* wB = wrB + (long long)sb * 176;
-            hdrB = __ldg(reinterpret_cast<const uint4*>(wB));
-            q01B = __ldg(reinterpret_cast<const uint2*>(wB + qoff));
-            h01B = __ldg(reinterpret_cast<const uint2*>(wB + hoff));
-        }
-
-        float dsA, dmA;
-        unpack_k4_hdr(hdrA, sub, dsA, dmA);
-        unsigned int vA0 = ((q01A.x >> sh) & 0x0F0F0F0Fu) | (((h01A.x >> sub) & 0x01010101u) << 4);
-        unsigned int vA1 = ((q01A.y >> sh) & 0x0F0F0F0Fu) | (((h01A.y >> sub) & 0x01010101u) << 4);
-
-        float dsB = 0.f, dmB = 0.f;
-        unsigned int vB0 = 0, vB1 = 0;
-        if (hasB)
-        {
-            unpack_k4_hdr(hdrB, sub, dsB, dmB);
-            vB0 = ((q01B.x >> sh) & 0x0F0F0F0Fu) | (((h01B.x >> sub) & 0x01010101u) << 4);
-            vB1 = ((q01B.y >> sh) & 0x0F0F0F0Fu) | (((h01B.y >> sub) & 0x01010101u) << 4);
-        }
+        const uint8_t* w = wr + (long long)sb * 176;
+        uint4 hdr = __ldg(reinterpret_cast<const uint4*>(w));
+        float ds, dm;
+        unpack_k4_hdr(hdr, sub, ds, dm);
+        uint2 q01 = __ldg(reinterpret_cast<const uint2*>(w + 48 + (sub >> 1) * 32 + posB));
+        uint2 h01 = __ldg(reinterpret_cast<const uint2*>(w + 16 + posB));
+        unsigned int v0 = ((q01.x >> sh) & 0x0F0F0F0Fu) | (((h01.x >> sub) & 0x01010101u) << 4);
+        unsigned int v1 = ((q01.y >> sh) & 0x0F0F0F0Fu) | (((h01.y >> sub) & 0x01010101u) << 4);
         int b = sb * 8 + sub;
 
         #pragma unroll
         for (int t = 0; t < M; t++)
         {
             uint2 xq = __ldg(xqSeq + t * xStride + b * 4 + (lane & 3));
+            int sumi = __dp4a((int)v0, (int)xq.x, 0);
+            sumi = __dp4a((int)v1, (int)xq.y, sumi);
             float2 xm = __ldg(xmeta + t * nB + b);
-            int sA = __dp4a((int)vA0, (int)xq.x, 0);
-            sA = __dp4a((int)vA1, (int)xq.y, sA);
-            accA[t] += dsA * xm.x * (float)sA - ((lane & 3) == 0 ? dmA * xm.y : 0.0f);
-            if (hasB)
-            {
-                int sB = __dp4a((int)vB0, (int)xq.x, 0);
-                sB = __dp4a((int)vB1, (int)xq.y, sB);
-                accB[t] += dsB * xm.x * (float)sB - ((lane & 3) == 0 ? dmB * xm.y : 0.0f);
-            }
+            acc[t] += ds * xm.x * (float)sumi - ((lane & 3) == 0 ? dm * xm.y : 0.0f);
         }
     }
     #pragma unroll
     for (int t = 0; t < M; t++)
     {
-        float sA = warp_sum(accA[t]);
-        if (lane == 0) y[(long long)t * rows + row0] = sA;
-        if (hasB)
-        {
-            float sB = warp_sum(accB[t]);
-            if (lane == 0) y[(long long)t * rows + row1] = sB;
-        }
+        float s = warp_sum(acc[t]);
+        if (lane == 0) y[(long long)t * rows + row] = s;
     }
 }
 

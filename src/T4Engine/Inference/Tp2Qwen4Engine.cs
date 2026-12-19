@@ -323,8 +323,8 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
 
     static readonly bool _mtpProf = Environment.GetEnvironmentVariable("T4_MTP_PROF")?.Trim() == "1";
     static readonly int _mtpMaxDraft = int.TryParse(Environment.GetEnvironmentVariable("T4_MTP_MAX_DRAFT"), out int md) ? md : 0;
-    static readonly float _mtpConfThr = float.TryParse(Environment.GetEnvironmentVariable("T4_MTP_CONF_THR"), System.Globalization.CultureInfo.InvariantCulture, out float ct) ? ct : 0.60f;
-    static readonly int _mtpMinDraft = int.TryParse(Environment.GetEnvironmentVariable("T4_MTP_MIN_DRAFT"), out int mn) ? mn : 1;
+    static readonly float _mtpConfThr = float.TryParse(Environment.GetEnvironmentVariable("T4_MTP_CONF_THR"), System.Globalization.CultureInfo.InvariantCulture, out float ct) ? ct : 0.55f;
+    static readonly float _mtpExtThr = float.TryParse(Environment.GetEnvironmentVariable("T4_MTP_EXT_THR"), System.Globalization.CultureInfo.InvariantCulture, out float et) ? et : 0.88f;
 
     public int[] SpeculativeStepGreedy(int curTok, int maxDraft, int eos0, int eos1 = -1)
     {
@@ -365,12 +365,17 @@ public sealed class Tp2Qwen4Engine : IInferenceEngine, IMtpEngine
             else { d = vocab0 + i1; bestV = v1; secondV = MathF.Max(v1_2, v0); }
             drafts.Add(d);
             if (d == eos0 || (eos1 >= 0 && d == eos1)) break;
-            if (_mtpConfThr > 0f)
+            if (_mtpConfThr > 0f && _mtpMaxDraft <= 0)
             {
                 float margin = bestV - secondV;
                 float p = margin >= 16f ? 1f : (margin <= -16f ? 0f : 1f / (1f + MathF.Exp(-margin)));
                 cumConf *= p;
-                if (drafts.Count >= _mtpMinDraft && cumConf < _mtpConfThr) break;
+                // Tiered MoE-aware early stop:
+                //   - For drafts 1..3 (m <= 4): stop early only if confidence collapses (< _mtpConfThr, default 0.55)
+                //   - Beyond draft 3 (m = 5, 6): each extra draft activates +7 unique MoE experts (+4.4 ms),
+                //     so only extend past 3 when cumulative confidence is very high (>= _mtpExtThr, default 0.88)!
+                float thr = drafts.Count >= 3 ? _mtpExtThr : _mtpConfThr;
+                if (cumConf < thr) break;
             }
             tok = d;
         }
