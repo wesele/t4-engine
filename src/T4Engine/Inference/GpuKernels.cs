@@ -48,6 +48,7 @@ public sealed class GpuKernels
     readonly IntPtr[] _q4GemvQ6K2P = new IntPtr[6];
     readonly IntPtr[] _q4HcUpPreGatedQ6K2P = new IntPtr[6];
     readonly IntPtr[] _q4HcUpPreGatedI8 = new IntPtr[6];
+    readonly IntPtr[] _q4HcUpPreGatedI8Fast = new IntPtr[6];
     readonly IntPtr[] _q4HcDownSiluQ8 = new IntPtr[6];
     readonly IntPtr[] _q4GemvF16Mw = new IntPtr[6];
     readonly IntPtr[] _q4ShGateUpSiluQ82P = new IntPtr[6];
@@ -1312,6 +1313,7 @@ public sealed class GpuKernels
             _q4GemvQ6K2P[mi] = Cuda.GetFunction(_q4Mod, "q4_gemv_dp4a_q6_k_2p" + sfx, out _);
             _q4HcUpPreGatedQ6K2P[mi] = Cuda.GetFunction(_q4Mod, "q4_hc_up_pregated_q6k_2p" + sfx, out _);
             _q4HcUpPreGatedI8[mi] = Cuda.GetFunction(_q4Mod, "q4_hc_up_pregated_i8" + sfx, out _);
+            _q4HcUpPreGatedI8Fast[mi] = Cuda.GetFunction(_q4Mod, "q4_hc_up_pregated_i8_fast" + sfx, out _);
             _q4HcDownSiluQ8[mi] = Cuda.GetFunction(_q4Mod, "q4_hc_down_silu_q8" + sfx, out _);
             _q4GemvF16Mw[mi] = Cuda.GetFunction(_q4Mod, "q4_gemv_f16_mw" + sfx, out _);
             _q4ShGateUpSiluQ82P[mi] = Cuda.GetFunction(_q4Mod, "q4_sh_gate_up_silu_q8_2p" + sfx, out _);
@@ -1553,7 +1555,7 @@ public sealed class GpuKernels
 
     public void Q4HcDownSiluQ8(TensorView hcDown, IntPtr xqSeq, IntPtr xmeta, IntPtr loInject, IntPtr loXqOut, IntPtr loXmOut, IntPtr injectOut, IntPtr ticket, int m, int hc)
     {
-        Cuda.Launch(_q4HcDownSiluQ8[m - 1], (hcDown.Rows + 1) / 2, 1, 1, 256,
+        Cuda.Launch(_q4HcDownSiluQ8[m - 1], hcDown.Rows, 1, 1, 128,
             new KArg[] { hcDown.PQ, hcDown.PSC, xqSeq, xmeta, loInject, loXqOut, loXmOut, injectOut, ticket, hcDown.Rows, hcDown.Cols, hc });
     }
 
@@ -1562,12 +1564,18 @@ public sealed class GpuKernels
     {
         if (_q4HcFuseUp && hcUp.HcUpI8Q != IntPtr.Zero && hc == 4 && hcUp.Cols == 256 && m <= 6)
         {
-            bool fuseQuant = mixedXq != IntPtr.Zero && (H & 31) == 0;
-            Cuda.Launch(_q4HcUpPreGatedI8[m - 1], (H + 31) / 32, 1, 1, 256,
-                new KArg[] { hcUp.HcUpI8Q, hcUp.HcUpI8SC, loXq, loXm, xn, mixed,
-                             fuseQuant ? mixedXq : IntPtr.Zero, fuseQuant ? mixedXm : IntPtr.Zero, H });
-            if (!fuseQuant && mixedXq != IntPtr.Zero)
-                Q4QuantizeXBatch(mixed, mixedXq, mixedXm, m, H);
+            if (mixedXq != IntPtr.Zero && (H & 31) == 0)
+            {
+                Cuda.Launch(_q4HcUpPreGatedI8[m - 1], (H + 31) / 32, 1, 1, 512,
+                    new KArg[] { hcUp.HcUpI8Q, hcUp.HcUpI8SC, loXq, loXm, xn, mixed, mixedXq, mixedXm, H });
+            }
+            else
+            {
+                Cuda.Launch(_q4HcUpPreGatedI8Fast[m - 1], (H + 7) / 8, 1, 1, 256,
+                    new KArg[] { hcUp.HcUpI8Q, hcUp.HcUpI8SC, loXq, loXm, xn, mixed, H });
+                if (mixedXq != IntPtr.Zero)
+                    Q4QuantizeXBatch(mixed, mixedXq, mixedXm, m, H);
+            }
             return;
         }
         if (_q4HcFuseUp && hcUp.Type == GgmlType.Q6_K && hcUp.PlaneMode == 5 && hcUp.Cols == 256 && m <= 6)
@@ -1599,7 +1607,7 @@ public sealed class GpuKernels
     }
 
     static readonly bool _q4ArF32 = Environment.GetEnvironmentVariable("T4_AR_F32") == "1";
-    static readonly string? _q4ArQ8Env = Environment.GetEnvironmentVariable("T4_AR_Q8");
+    static readonly bool _q4ArQ8 = Environment.GetEnvironmentVariable("T4_AR_Q8") == "1";
 
     public void Q4Tp2ArHcCombineNorm(IntPtr localOut, IntPtr resHc, IntPtr inject, IntPtr nextNormW, IntPtr nextXn,
         IntPtr hb0, IntPtr hb1, IntPtr seq0, IntPtr seq1, IntPtr dEpoch, int rank, int slot, int m, int hc, int n, float eps,
@@ -1623,9 +1631,8 @@ public sealed class GpuKernels
         }
         else
         {
-            bool useQ8 = (_q4ArQ8Env == "1") || (_q4ArQ8Env != "0" && !useP2p);
             int nBlocks = m * (n >> 5);
-            if (useQ8 && (n & 31) == 0 && nBlocks <= 512 && (nBlocks & 7) == 0)
+            if (_q4ArQ8 && (n & 31) == 0 && nBlocks <= 512 && (nBlocks & 7) == 0)
                 Cuda.Launch(_q4Tp2ArQ8Sum, 1, 1, 1, 256,
                     new KArg[] { localOut, hb0, hb1, seq0, seq1, dEpoch, rank, slot, m, n });
             else
